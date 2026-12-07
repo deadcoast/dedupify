@@ -32,12 +32,12 @@ cargo install --path .
 ```
 
 ```ps1
-dedupe                      workflow menu
-dedupe find [PATH] [.]      list every duplicate group, then decide in the workspace
-dedupe milk [PATH] [.]      move duplicates into PATH\_milked
-dedupe purge [PATH] [.]     verify bytes, then Recycle Bin
-dedupe --undo [PATH]        reverse the last milk or purge
-dedupe doctor [PATH]        checks, with a fix line for each
+dedupe                      # workflow menu
+dedupe find [PATH] [.]      # list every duplicate group, then decide in the workspace
+dedupe milk [PATH] [.]      # move duplicates into PATH\_milked
+dedupe purge [PATH] [.]     # verify bytes, then Recycle Bin
+dedupe --undo [PATH]        # reverse the last milk or purge
+dedupe doctor [PATH]        # checks, with a fix line for each
 ```
 
 `.` includes subfolders; `img` / `vid` restrict the kind; `-n` dry run;
