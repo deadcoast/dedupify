@@ -375,7 +375,7 @@ impl Gallery {
 
 /// A one-line bar on the main screen; waits for one key (raw mode only for
 /// the wait) and erases the bar.
-pub(crate) fn pause(r: &Renderer, parts: &[(&str, &str)]) -> Key {
+pub fn pause(r: &Renderer, parts: &[(&str, &str)]) -> Key {
     let t = &r.theme;
     let v: Vec<(String, String)> = parts
         .iter()

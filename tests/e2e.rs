@@ -954,7 +954,7 @@ fn the_fold_is_the_default_and_every_pass_is_one_line() {
             .to_string()
     };
     assert!(
-        line(&out, " + files").contains("files    10   5.52 MB   1 empty"),
+        line(&out, " + files").contains("files    10 in 9 folders   5.52 MB   1 empty"),
         "{out}"
     );
     assert!(
@@ -2020,6 +2020,29 @@ fn version_names_the_build() {
         99,
         "ends where the rule does"
     );
+}
+
+/// A run from the menu does not end the program (Phase 20): the batch
+/// ends on its bar, whose enter is the menu again; q there quits. Started
+/// from Explorer the program's window closed with it, mid-sentence.
+#[cfg(any(unix, windows))]
+#[test]
+fn a_run_from_the_menu_waits_for_the_person() {
+    let fx = fixture();
+    // enter: batch; enter: here; enter on the batch's bar: the menu; q
+    let Some(out) = run_tty(&fx, &[], &["\r", "\r", "\r", "q"], 120) else {
+        eprintln!("no pseudo-terminal (script(1), or a Windows pseudo console); skipped");
+        return;
+    };
+    let cap = |k: &str, words: &str| {
+        out.contains(&format!(" {k}  {words}")) || out.contains(&format!("[{k}] {words}"))
+    };
+    // the batch ran and its bar offered the menu and quitting
+    assert!(out.contains("milk"), "{out}");
+    assert!(cap("enter", "menu") && cap("q", "quit"), "{out}");
+    // the menu came back after it
+    let menus = out.matches("the deduplifier").count();
+    assert!(menus >= 2, "the menu {menus} times\n{out}");
 }
 
 /// The result is the workspace: `find` on a terminal opens its groups in a

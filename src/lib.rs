@@ -86,6 +86,7 @@ pub mod recent;
 pub mod recycle;
 pub mod render;
 pub mod resample;
+pub mod session;
 pub mod skip;
 pub mod theme;
 pub mod tools;

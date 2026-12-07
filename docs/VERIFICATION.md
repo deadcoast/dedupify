@@ -4297,3 +4297,130 @@ same hash.
 - The strip on Windows Terminal: its frames are the same text and
   colours the fold already draws there; not seen running.
 - Crops at the deep tier on Windows: measured on Linux only.
+
+## VERIFICATION — Phase 20 (the wait before the work, the session's end, the polish), 2026-12-07
+
+The owner's direction after testing small, medium and large folders: a
+pause after a folder is chosen with nothing on screen; the same progress
+for reading the folder, themed apart; the program closing only when the
+person quits; the UI polished. Released as 0.4.0.
+
+How it was seen. A large folder on a slow disk was not to hand, so the
+program ran under a shim (`LD_PRELOAD`) that delays each file open,
+directory entry and stat by a fixed time, in a pseudo-terminal, its
+output rendered by a terminal emulator written for the check (cursor
+moves, colour, erase, the alternate screen, sixel; escapes cut at a read's
+end kept for the next read) that also logs when bytes arrive and saves
+the screen at every pause over a threshold. The folders: 63,900 files
+(3,000 photographs, their byte copies and resized copies, 60,000 small
+files in 5,000 folders); 13,119 files in 5 folders × 9 years × 12
+months.
+
+## The pause
+
+63,900 files, delays 300 µs an open, 20 µs an entry, 40 µs a stat:
+
+| | before | now |
+| --- | --- | --- |
+| the walk | 15 s, a comet and a count | 15 s, the survey (below) |
+| `copies` | `size 0 / 63,900` from 15 s to past 33 s, nothing moving | `sample 8,614 / 61,999` 3 s in, rising |
+
+The SIZE stage opened every file that shares a size, one after another,
+to find hard links (`same_file::Handle::from_path`) before SAMPLE began:
+61,999 opens in series. The identity now comes from SAMPLE's own open
+(`identity`: the volume and file index on Windows, device and inode on
+Unix), in parallel and under SAMPLE's count; hard links are collapsed
+within a sample group (`exact::tests::hardlinks_collapse` unchanged and
+passing). One open a file instead of two.
+
+On the local disk, the 63,900-file batch's pauses over 0.15 s between
+writes to the screen:
+
+| after | before | now |
+| --- | --- | --- |
+| the similar line (the keeper vote, `cohere`) | 0.46 s | 0.16 s |
+| the milk line (each moved file asked if it is gone; the FROM table walking its folders again) | 0.35 s | 0.16 s |
+
+`cohere` 399–492 ms → 165–219 ms: a group's place was found by walking
+the chained group lists to it (`Found::view_mut`, quadratic in a batch's
+keeper moves) and every folder pair hashed as two paths; now an index,
+and folders as numbers. The moved list comes from what the move reached
+(`Acted::reached`), not a stat per file. The FROM table counts a folder's
+files from the walk's own count (`walk::Survey::held`): 113–154 ms here
+against 91 ms walking — the local disk answers a walk fast — but the walk
+it replaces re-read a mirror's whole tree after the move.
+
+The waits that had no line now have one: `similar  loading the deep
+model` when a model is installed (not run here: no model in this
+container), `video  looking for ffmpeg`, and FIT — `similar ━━━  fit
+126 / 126` on the 63,900-file folder, where MATCH had sat at `3,300 /
+3,300` while 126 geometric fits ran.
+
+## The survey
+
+The 13,119-file tree, delays 200 µs an open, 400 µs an entry, 600 µs a
+stat; the section folded at 17 s. The time left said against the time
+left:
+
+| at | said | left |
+| --- | --- | --- |
+| 5.1 s | about 15 s | 11.9 s |
+| 7.2 s | about 10 s | 9.8 s |
+| 9.3 s | about 10 s | 7.7 s |
+| 11 s | about 10 s | 6 s |
+| 12 s | about 5 s | 5 s |
+| 13 s | about 5 s | 4 s |
+
+On the 63,900-file folder (four top folders, one of them holding 5,100
+of its 5,376 folders) the share read runs ahead — 0.79 at 4.2 s with 28 %
+of the files counted — and no time left was ever said: the whole time
+foreseen never held within a fifth over three seconds. The board was
+read on both (frames reviewed): the folder in hand from under the root,
+the files a second, the root's folders with their bars, files, bytes and
+marks, the rest summed; figures ending at the clock's column.
+
+Tests: `walk::tests::the_survey_rises_to_one_and_says_where_the_files_are`
+(the share only rises and ends at 1; tops, root files, folders, files
+held), `the_survey_of_one_folder_reads_only_it`,
+`fold::tests::the_survey_fits_every_width` (the board and the line at 60
+to 220 columns, Unicode and not).
+
+## The session's end
+
+Driven in the emulator: the menu, BATCH on a folder, its bar `[o] open
+_milked  [u] undo it all  [enter] menu  [q] quit`, enter → the menu;
+REVIEW, the workspace, `q` → the closing bar `[enter] menu  [q] quit`
+under the run's lines, enter → the menu, `q` → the program ended; REVIEW
+on a folder with nothing left → `no duplicates` and the closing bar.
+`e2e::a_run_from_the_menu_waits_for_the_person` (enter, enter, enter, q:
+the batch, its bar, the menu twice). A console window the program owns
+(`GetConsoleProcessList` returns one process) holds a run with arguments
+the same way; compiled for Windows (clippy, the target), not run there.
+
+## The polish
+
+Rendered and reviewed: the doctor drawn as a run (marks, label column,
+hooked notes, the verdict, the download offer as keycaps); the help page
+on the plate with no rules, its crops line now true (`and heavy edits
+with the deep model`, where it had said cropped copies are found without
+one); `files  63,900 in 5,376 folders · 185 MB`; the similar line
+counting the groups that free something (`302 in 336 groups` had more
+groups than files: 50 groups held only an unconfirmed lookalike) and the
+yield likewise; the FROM table's `beside their keepers` row, whose words
+sat a cell left of the others' (the share's cells counted one short);
+`again` in the menu's words (`review · images · 100k and up`); the
+undo's journal line, which fell to two lines at the full width.
+
+## Tests
+
+Suite here: 166 unit, 43 end to end; `cargo fmt --check` and clippy
+`-D warnings` clean on Linux and for the Windows target
+(`--no-default-features --features blake3/pure`).
+
+## Phase 20 Not verified here
+
+- On Windows itself: the pause measured is the shim's, not NTFS's or
+  Defender's; the survey, the closing bar and an Explorer-opened window
+  were not seen there.
+- Loading the deep model with its line: no model in this container.
+

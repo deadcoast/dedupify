@@ -37,6 +37,8 @@ pub(crate) struct Found {
     /// Files whose ffmpeg sent nothing for `tools::stall()` and was stopped:
     /// left out of this run, named under the totals (Phase 13, CORE-11).
     pub(crate) stalled: Vec<PathBuf>,
+    /// The files each folder held when the walk read it (`walk::Survey`).
+    pub(crate) held: HashMap<PathBuf, u64>,
 }
 
 impl Found {
@@ -126,9 +128,10 @@ pub(crate) fn scan_and_group(inv: &Invocation, r: &Renderer) -> Found {
         skip: &inv.skip,
         min: inv.min,
     };
-    let (cands, scan) = walk::scan(&inv.root, inv.recurse, inv.kind, filter, &mut |s| {
-        lp.scan(s);
-    });
+    let (cands, scan, held) =
+        walk::survey(&inv.root, inv.recurse, inv.kind, filter, &mut |s, sv| {
+            lp.survey(s, sv);
+        });
     lp.finish(Stage::Scan, r.scan_text(&scan, Some(t0.elapsed())));
     let t = &r.theme;
     lp.settle(
@@ -202,7 +205,11 @@ pub(crate) fn scan_and_group(inv: &Invocation, r: &Renderer) -> Found {
             })
             .collect();
         if reps.len() >= 2 {
-            // the deep tier is on when a model file is installed
+            // the deep tier is on when a model file is installed; loading
+            // it takes seconds, said on the similar line
+            if crate::deep::installed().is_some() {
+                lp.wait(Stage::Decode, "loading the deep model");
+            }
             let deep_model =
                 crate::deep::installed().and_then(|p| match crate::deep::Deep::load(&p) {
                     Ok(m) => Some(m),
@@ -260,6 +267,7 @@ pub(crate) fn scan_and_group(inv: &Invocation, r: &Renderer) -> Found {
     let mut video_tools_missing = false;
     let videos_present = all.iter().any(|c| is_video(&c.path));
     if video_on && videos_present {
+        lp.wait(Stage::Frames, "looking for ffmpeg");
         let (ff, fp) = video::tools_present();
         if !(ff && fp) {
             video_tools_missing = true;
@@ -338,6 +346,7 @@ pub(crate) fn scan_and_group(inv: &Invocation, r: &Renderer) -> Found {
         scan,
         pipe,
         images_seen,
+        held,
     }
 }
 
@@ -400,11 +409,14 @@ pub(crate) fn stalled_note(paths: &[PathBuf], root: &Path) -> String {
 
 /// What the walk found and what it left out.
 fn files_segments(t: &Theme, s: &ScanStats) -> Vec<String> {
-    // the label is the noun: `files  33 · 8.29 MB`
-    let mut v = vec![
-        fold::figure(t, &fmt_count(s.files)),
-        fold::figure(t, &fmt_bytes(s.bytes)),
-    ];
+    // the label is the noun: `files  33 in 4 folders · 8.29 MB`; the
+    // folders are what the survey read (Phase 20)
+    let first = if s.dirs > 1 {
+        fold::within_folders(t, s.files, s.dirs)
+    } else {
+        fold::figure(t, &fmt_count(s.files))
+    };
+    let mut v = vec![first, fold::figure(t, &fmt_bytes(s.bytes))];
     if s.errors > 0 {
         v.push(fold::warn(
             t,
@@ -508,12 +520,18 @@ fn similar_segments(t: &Theme, groups: &[NearGroup], n: &NearStats) -> (Mark, Ve
     }
     // the members the actions take: what the yield counts, so the
     // sections add up to it; the rest are named in the tally
-    let similar: u64 = groups
-        .iter()
-        .flat_map(|g| g.members[1..].iter())
-        .filter(|m| m.relation.is_some_and(|r| r.confirmed()))
-        .count() as u64;
-    v.push(fold::within(t, similar, groups.len() as u64));
+    let taken = |g: &NearGroup| {
+        g.members[1..]
+            .iter()
+            .filter(|m| m.relation.is_some_and(|r| r.confirmed()))
+            .count() as u64
+    };
+    let similar: u64 = groups.iter().map(taken).sum();
+    // the groups that free something: a group whose only lookalike is
+    // unconfirmed is in the tally, not in the count (Phase 20: "302 in
+    // 336 groups" read as fewer files than groups)
+    let acting = groups.iter().filter(|g| taken(g) > 0).count() as u64;
+    v.push(fold::within(t, similar, acting));
     v.push(fold::figure(
         t,
         &fmt_bytes(groups.iter().map(NearGroup::reclaimable).sum()),
@@ -573,12 +591,18 @@ fn video_segments(t: &Theme, groups: &[VideoGroup], s: &VideoStats) -> (Mark, Ve
         v.extend(warned);
         return (mark, v);
     }
-    let similar: u64 = groups
-        .iter()
-        .flat_map(|g| g.members[1..].iter())
-        .filter(|m| m.relation.is_some_and(|r| r.confirmed()))
-        .count() as u64;
-    v.push(fold::within(t, similar, groups.len() as u64));
+    let taken = |g: &VideoGroup| {
+        g.members[1..]
+            .iter()
+            .filter(|m| m.relation.is_some_and(|r| r.confirmed()))
+            .count() as u64
+    };
+    let similar: u64 = groups.iter().map(taken).sum();
+    // the groups that free something: a group whose only lookalike is
+    // unconfirmed is in the tally, not in the count (Phase 20: "302 in
+    // 336 groups" read as fewer files than groups)
+    let acting = groups.iter().filter(|g| taken(g) > 0).count() as u64;
+    v.push(fold::within(t, similar, acting));
     v.push(fold::figure(
         t,
         &fmt_bytes(groups.iter().map(VideoGroup::reclaimable).sum()),
@@ -619,27 +643,35 @@ fn yield_of(f: &Found) -> Yield {
         groups.push((Hue::Copies, g.reclaimable(), name(&g.members[0].path)));
         files += g.members.len() as u64 - 1;
     }
+    // a group counts when it frees something (its unconfirmed lookalikes
+    // stay; the sections name them)
     for g in &f.near {
-        groups.push((
-            Hue::Similar,
-            g.reclaimable(),
-            name(&g.members[0].hashed.rep.cand.path),
-        ));
-        files += g.members[1..]
+        let n = g.members[1..]
             .iter()
             .filter(|m| m.relation.is_some_and(|r| r.confirmed()))
             .count() as u64;
+        if n > 0 {
+            groups.push((
+                Hue::Similar,
+                g.reclaimable(),
+                name(&g.members[0].hashed.rep.cand.path),
+            ));
+            files += n;
+        }
     }
     for g in &f.video {
-        groups.push((
-            Hue::Video,
-            g.reclaimable(),
-            name(&g.members[0].hashed.rep.cand.path),
-        ));
-        files += g.members[1..]
+        let n = g.members[1..]
             .iter()
             .filter(|m| m.relation.is_some_and(|r| r.confirmed()))
             .count() as u64;
+        if n > 0 {
+            groups.push((
+                Hue::Video,
+                g.reclaimable(),
+                name(&g.members[0].hashed.rep.cand.path),
+            ));
+            files += n;
+        }
     }
     let part = |h: Hue| groups.iter().filter(|g| g.0 == h).map(|g| g.1).sum::<u64>();
     Yield {

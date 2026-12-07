@@ -272,10 +272,10 @@ pub fn checks(inv: &Invocation, r: &Renderer) -> Vec<Check> {
             name: "deep",
             status: Status::Pass,
             detail: "no model (optional)   docs/DEEP.md".to_string(),
+            // the bar under the verdict offers it; this says where it goes
             fix: if offers_model(r) {
                 format!(
-                    "enter: download the model ({}, SHA-256 checked) to {}",
-                    fmt_bytes(crate::deep::MODEL_BYTES),
+                    "finds crops and heavy edits · goes to {}",
                     mp.to_string_lossy()
                 )
             } else {
@@ -458,6 +458,12 @@ pub fn page(inv: &Invocation, r: &Renderer) -> i32 {
     let t = &r.theme;
     r.header(inv);
     let list = checks(inv, r);
+    // on a terminal the page is drawn as a run is (Phase 20): each check a
+    // folded line with its mark; piped, the PASS / WARN / FAIL table
+    // scripts read
+    if r.folding() && t.live {
+        return designed(&list, r);
+    }
     let mut worst = Status::Pass;
     for c in &list {
         let (tag, role) = match c.status {
@@ -517,6 +523,97 @@ pub fn page(inv: &Invocation, r: &Renderer) -> i32 {
     }
 }
 
+/// The doctor on a terminal: a mark, the check's name in the label
+/// column, what it found; under a note, what to do, hooked to it as a
+/// run's asides are; then the verdict and, when the model is missing, the
+/// bar that fetches it. [CLAUDE, Phase 20]
+fn designed(list: &[Check], r: &Renderer) -> i32 {
+    use crate::render::fold::{DIM, GROOVE, PLATE};
+    use crate::theme::Rgb;
+    let t = &r.theme;
+    let green = Rgb(0x7C, 0xD9, 0x92);
+    let amber = Rgb(0xFF, 0xB0, 0x00);
+    let red = Rgb(0xFF, 0x4D, 0x4D);
+    let (pass_g, warn_g, fail_g) = if t.unicode {
+        ("✔", "▲", "✖")
+    } else {
+        ("+", "!", "x")
+    };
+    let hook = if t.unicode { "└" } else { "`" };
+    let mut worst = Status::Pass;
+    let mut notes = 0u64;
+    // margin, mark, the label column, then the detail
+    let lead = 1 + 1 + 1 + 9;
+    let room = t.width.saturating_sub(lead + 1).max(12);
+    for c in list {
+        let (g, colour) = match c.status {
+            Status::Pass => (pass_g, green),
+            Status::Warn => (warn_g, amber),
+            Status::Fail => (fail_g, red),
+        };
+        if c.status == Status::Fail || (c.status == Status::Warn && worst == Status::Pass) {
+            worst = c.status;
+        }
+        if c.status != Status::Pass {
+            notes += 1;
+        }
+        let name_colour = if c.status == Status::Pass {
+            PLATE
+        } else {
+            colour
+        };
+        r.line(&format!(
+            " {} {} {}",
+            t.paint_rgb_bold(colour, g),
+            t.paint_rgb(name_colour, &fit(c.name, 9)),
+            t.paint_rgb(DIM, &shorten_middle(&c.detail, room, t.glyphs.ellipsis))
+        ));
+        if !c.fix.is_empty() {
+            // under a note, what to do stands out; under a pass it is as
+            // quiet as the detail above it
+            let tone = if c.status == Status::Pass { DIM } else { PLATE };
+            r.line(&format!(
+                "{}{} {}",
+                " ".repeat(lead),
+                t.paint_rgb(GROOVE.lerp(DIM, 0.5), hook),
+                t.paint_rgb(
+                    tone,
+                    &shorten_middle(&c.fix, room.saturating_sub(2), t.glyphs.ellipsis)
+                )
+            ));
+        }
+    }
+    r.blank();
+    let (verdict, colour) = match worst {
+        Status::Pass => ("everything in place", green),
+        Status::Warn => ("usable, with the notes above", amber),
+        Status::Fail => ("fix the marked lines before milk or purge", red),
+    };
+    let tail = if notes == 0 {
+        format!("{} checks", list.len())
+    } else {
+        format!(
+            "{} checks · {} {}",
+            list.len(),
+            notes,
+            crate::util::plural(notes, "note", "notes")
+        )
+    };
+    r.line(&format!(
+        " {}   {}",
+        t.paint_rgb_bold(colour, verdict),
+        t.paint_rgb(DIM, &tail)
+    ));
+    if offers_model(r) {
+        offer_model(r);
+    }
+    if worst == Status::Fail {
+        2
+    } else {
+        0
+    }
+}
+
 /// Whether the doctor offers to fetch the model: none installed, the deep
 /// tier built in, and a person at a terminal to say yes (Phase 16, NF-09).
 fn offers_model(r: &Renderer) -> bool {
@@ -537,15 +634,17 @@ fn offer_model(r: &Renderer) {
     let dest = crate::deep::model_path();
     let size = crate::deep::MODEL_BYTES;
     println!();
+    let get = format!("download the model · {} · SHA-256 checked", fmt_bytes(size));
     print!(
-        " {}  {} {}   {}",
-        t.paint_bold(Role::Keep, t.glyphs.pointer),
-        t.paint_bold(Role::Keep, "enter"),
-        t.paint(
-            Role::Plate,
-            &format!("download the model, {}, SHA-256 checked", fmt_bytes(size))
-        ),
-        t.paint(Role::Dupe, "any other key: leave")
+        "{}",
+        crate::workspace::fit_keys(
+            t,
+            &[
+                ("enter".to_string(), get),
+                ("esc".to_string(), "leave".to_string())
+            ],
+            t.width
+        )
     );
     let _ = std::io::stdout().flush();
     let yes = (|| -> std::io::Result<bool> {
@@ -567,18 +666,25 @@ fn offer_model(r: &Renderer) {
         let _ = std::io::stdout().flush();
         return;
     }
-    let cells = 30usize;
+    // the download as a run's line: the label, a track filling in the
+    // similar section's blue (the model is that section's), the bytes
+    let cells = 24usize;
+    let blue = crate::render::fold::Hue::Similar.rgb();
     let mut draw = |got: u64| {
         let on = ((got as f64 / size as f64) * cells as f64)
             .round()
             .min(cells as f64) as usize;
         print!(
-            "\r\x1b[2K {} {}{}  {} of {}",
-            t.paint_bold(Role::Plate, "MODEL "),
-            t.paint(Role::Keep, &t.glyphs.bar_on.repeat(on)),
-            t.paint(Role::Rule, &t.glyphs.bar_off.repeat(cells - on)),
-            fmt_bytes(got),
-            fmt_bytes(size)
+            "\r\x1b[2K {} {}  {}{}  {} {}",
+            t.paint_rgb(blue, if t.unicode { "◴" } else { "*" }),
+            t.paint_rgb_bold(blue, &fit("model", 8)),
+            t.paint_rgb(blue, &t.glyphs.bar_on.repeat(on)),
+            t.paint_rgb(
+                crate::render::fold::GROOVE,
+                &t.glyphs.bar_off.repeat(cells - on)
+            ),
+            t.paint_rgb_bold(crate::render::fold::PLATE, &fmt_bytes(got)),
+            t.paint_rgb(crate::render::fold::DIM, &format!("of {}", fmt_bytes(size)))
         );
         let _ = std::io::stdout().flush();
     };

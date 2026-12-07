@@ -78,6 +78,9 @@ pub(crate) struct Acted {
     pub(crate) code: i32,
     pub(crate) journal: Option<String>,
     pub(crate) failed: Vec<(PathBuf, crate::fsops::ActError)>,
+    /// The items the run reached, in the list's order: all of them, or
+    /// those before an interrupt stopped it (milk; purge reaches all).
+    pub(crate) reached: usize,
 }
 
 /// Move every actionable item of `f` into `_milked` (or say what would
@@ -116,9 +119,11 @@ pub(crate) fn act_milk(
         list.iter().filter(|it| it.taken()).count() as u64,
         dry_run,
     );
-    for it in list {
+    let mut reached = list.len();
+    for (i, it) in list.iter().enumerate() {
         if !dry_run && interrupt::requested() {
             stopped = true;
+            reached = i;
             break;
         }
         let rel = rel_display(it.path, &inv.root);
@@ -274,6 +279,7 @@ pub(crate) fn act_milk(
         code,
         journal: journal_id,
         failed: failures,
+        reached,
     }
 }
 
@@ -483,6 +489,7 @@ pub(crate) fn act_purge(
         code,
         journal: journal_id,
         failed: failures,
+        reached: list.len(),
     }
 }
 

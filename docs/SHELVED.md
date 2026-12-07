@@ -98,6 +98,28 @@ The owner's direction of 2026-11-14, not an IDENTIFIED item; IDs here:
    terminal draws pictures, blocks on `b`; the screen written around the
    pictures that stay
 
+## Phase 20 — the wait before the work, the session's end, the polish   `[done]`
+
+The owner's direction of 2026-12-07, not an IDENTIFIED item; IDs here:
+
+1. **CORE-19** hard-link identity from the sample's own open, in
+   parallel, under SAMPLE's count (the serial pass before it opened every
+   file sharing a size)
+2. **TECH-17** after the scan, nothing walks or asks the disk again: the
+   FROM table counts from the walk, the move says what it reached, the
+   keeper vote over folder numbers, groups found by index
+3. **OUT-14** every wait a live line: the deep model's loading, the look
+   for ffmpeg, the geometric fit (FIT) with its own count
+4. **OUT-13** the survey: a walker with Knuth's estimate of the share
+   read, its time left once it holds, its board; the files section's own
+   colour, sweep and surveyor's tape
+5. **QOL-14** the person ends the session: the closing bar after a run
+   from the menu or in a window the program opened; batch's bar is it
+6. **OUT-15** the polish: the doctor drawn as a run, the help page on the
+   plate, folders on the files line, the similar line counting the groups
+   that free something, the FROM rows aligned, `again` in words, the
+   undo's journal line on one line, the help's crops line true
+
 ## Not yet placed
 
 Items IDENTIFIED raised that no planned milestone holds; they wait for a

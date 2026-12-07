@@ -12,8 +12,6 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use walkdir::WalkDir;
-
 use crate::kind::Kind;
 use crate::MILKED_DIR;
 
@@ -155,7 +153,7 @@ fn home_trash() -> Option<&'static PathBuf> {
 }
 
 /// Walk `root`. `recurse = false` reads only the root's own entries.
-/// `progress` is called every 256 files with the running stats.
+/// `progress` is called as the walk goes with the running stats.
 pub fn scan(
     root: &Path,
     recurse: bool,
@@ -163,91 +161,243 @@ pub fn scan(
     filter: Filter<'_>,
     progress: &mut dyn FnMut(&ScanStats),
 ) -> (Vec<Candidate>, ScanStats) {
+    let (c, s, _) = survey(root, recurse, kind, filter, &mut |s, _| progress(s));
+    (c, s)
+}
+
+/// Where the walk is (Phase 20, the survey) [CLAUDE].
+#[derive(Debug, Default, Clone)]
+pub struct Survey {
+    /// The share of the tree read, 0 to 1. A folder's share is split evenly
+    /// among its subfolders and counted when a folder without any is
+    /// read: the size of a subtree is not known until it is walked, so
+    /// this is Knuth's estimate for a tree searched depth first (Knuth
+    /// 1975), and it only rises.
+    pub fraction: f64,
+    /// The folder being read, its names from under the root down.
+    pub trail: Vec<String>,
+    /// The root's own folders in the order they are walked, with what each
+    /// held so far.
+    pub tops: Vec<Top>,
+    /// Which of `tops` the walk is in; `None` in the root itself.
+    pub current: Option<usize>,
+    /// Candidates in the root itself, and their bytes.
+    pub root_files: u64,
+    pub root_bytes: u64,
+    /// Folders listed so far.
+    pub folders: u64,
+    /// Every folder read and the files it held (all of them, whatever the
+    /// kind or size), for what `batch` says a folder held without walking
+    /// it again.
+    pub held: std::collections::HashMap<PathBuf, u64>,
+}
+
+/// One of the root's folders: its name, the candidates under it so far and
+/// their bytes, and whether the walk has left it.
+#[derive(Debug, Default, Clone)]
+pub struct Top {
+    pub name: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub done: bool,
+}
+
+/// How often the walk reports when files come slowly (a slow disk, a
+/// network share, a folder of folders).
+const REPORT_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The walk with where it is (`Survey`) for the progress display. Folders
+/// are read one at a time, depth first, their entries in name order;
+/// symlinks and junctions are never followed.
+pub fn survey(
+    root: &Path,
+    recurse: bool,
+    kind: Kind,
+    filter: Filter<'_>,
+    progress: &mut dyn FnMut(&ScanStats, &Survey),
+) -> (
+    Vec<Candidate>,
+    ScanStats,
+    std::collections::HashMap<PathBuf, u64>,
+) {
+    struct Folder {
+        path: PathBuf,
+        depth: usize,
+        share: f64,
+        top: Option<usize>,
+    }
     let mut stats = ScanStats {
         min: filter.min,
         ..Default::default()
     };
+    let mut sv = Survey::default();
     let mut out: Vec<Candidate> = Vec::new();
-    let depth = if recurse { usize::MAX } else { 1 };
     let mut seen: u64 = 0;
-    let skipped = std::cell::Cell::new(0u64);
-    let system = std::cell::Cell::new(0u64);
+    let mut reported = std::time::Instant::now();
+    let mut stack = vec![Folder {
+        path: root.to_path_buf(),
+        depth: 0,
+        share: 1.0,
+        top: None,
+    }];
+    let report = |stats: &ScanStats,
+                  sv: &mut Survey,
+                  at: &Path,
+                  progress: &mut dyn FnMut(&ScanStats, &Survey)| {
+        sv.trail = at
+            .strip_prefix(root)
+            .map(|r| {
+                r.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        progress(stats, sv);
+    };
 
-    let walker = WalkDir::new(root)
-        .follow_links(false)
-        .max_depth(depth)
-        .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true; // the root itself is never skipped
+    while let Some(dir) = stack.pop() {
+        // the walk left a top-level folder when it reads outside it
+        if dir.top != sv.current {
+            if let Some(i) = sv.current {
+                sv.tops[i].done = true;
             }
-            if e.file_type().is_dir() && is_milked_dir(e.file_name()) {
-                return false;
+            sv.current = dir.top;
+        }
+        stats.dirs += 1;
+        sv.folders += 1;
+        let entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(&dir.path) {
+            Ok(rd) => {
+                let mut v: Vec<std::fs::DirEntry> = Vec::new();
+                for e in rd {
+                    match e {
+                        Ok(e) => v.push(e),
+                        Err(_) => stats.errors += 1,
+                    }
+                }
+                v.sort_by_key(|e| e.file_name());
+                v
             }
-            if e.file_type().is_dir() && system_folder(e.path(), e.file_name()) {
-                system.set(system.get() + 1);
-                return false;
-            }
-            if crate::skip::skipped(filter.skip, e.file_name()) {
-                skipped.set(skipped.get() + 1);
-                return false;
-            }
-            true
-        });
-
-    for entry in walker {
-        let entry = match entry {
-            Ok(e) => e,
             Err(_) => {
                 stats.errors += 1;
+                sv.fraction += dir.share;
                 continue;
             }
         };
-        let ft = entry.file_type();
-        if ft.is_dir() {
-            stats.dirs += 1;
-            continue;
-        }
-        if !ft.is_file() {
-            // symlink, device, pipe — never a candidate
-            continue;
-        }
-        seen += 1;
-        if !kind.matches(entry.path()) {
-            stats.filtered += 1;
-        } else {
-            match entry.metadata() {
-                Ok(md) if online_only(&md) => stats.online += 1,
-                Ok(md) => {
-                    let size = md.len();
-                    if size == 0 {
-                        stats.empty += 1;
-                    } else if size < filter.min {
-                        stats.small += 1;
-                    } else {
-                        let mtime = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                        stats.files += 1;
-                        stats.bytes += size;
-                        out.push(Candidate {
-                            path: entry.into_path(),
-                            size,
-                            mtime,
-                        });
-                    }
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        let seen_before = seen;
+        for entry in entries {
+            let name = entry.file_name();
+            let ft = match entry.file_type() {
+                Ok(t) => t,
+                Err(_) => {
+                    stats.errors += 1;
+                    continue;
                 }
-                Err(_) => stats.errors += 1,
+            };
+            if crate::skip::skipped(filter.skip, &name) {
+                stats.skipped += 1;
+                continue;
+            }
+            if ft.is_dir() {
+                if is_milked_dir(&name) {
+                    continue;
+                }
+                let path = entry.path();
+                if system_folder(&path, &name) {
+                    stats.system += 1;
+                    continue;
+                }
+                if recurse {
+                    subdirs.push(path);
+                } else {
+                    // seen, not entered
+                    stats.dirs += 1;
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                // symlink, junction, device, pipe — never a candidate
+                continue;
+            }
+            seen += 1;
+            if !kind.matches(&entry.path()) {
+                stats.filtered += 1;
+            } else {
+                match entry.metadata() {
+                    Ok(md) if online_only(&md) => stats.online += 1,
+                    Ok(md) => {
+                        let size = md.len();
+                        if size == 0 {
+                            stats.empty += 1;
+                        } else if size < filter.min {
+                            stats.small += 1;
+                        } else {
+                            let mtime = md.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                            stats.files += 1;
+                            stats.bytes += size;
+                            match dir.top {
+                                Some(i) => {
+                                    sv.tops[i].files += 1;
+                                    sv.tops[i].bytes += size;
+                                }
+                                None => {
+                                    sv.root_files += 1;
+                                    sv.root_bytes += size;
+                                }
+                            }
+                            out.push(Candidate {
+                                path: entry.path(),
+                                size,
+                                mtime,
+                            });
+                        }
+                    }
+                    Err(_) => stats.errors += 1,
+                }
+            }
+            if seen.is_multiple_of(256) || reported.elapsed() >= REPORT_EVERY {
+                report(&stats, &mut sv, &dir.path, progress);
+                reported = std::time::Instant::now();
             }
         }
-        if seen.is_multiple_of(256) {
-            stats.skipped = skipped.get();
-            stats.system = system.get();
-            progress(&stats);
+        sv.held.insert(dir.path.clone(), seen - seen_before);
+        // the root's folders are the tops; every folder under one is its
+        if dir.depth == 0 {
+            sv.tops = subdirs
+                .iter()
+                .map(|p| Top {
+                    name: p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        if subdirs.is_empty() {
+            sv.fraction += dir.share;
+        } else {
+            let share = dir.share / subdirs.len() as f64;
+            for (i, path) in subdirs.into_iter().enumerate().rev() {
+                stack.push(Folder {
+                    path,
+                    depth: dir.depth + 1,
+                    share,
+                    top: if dir.depth == 0 { Some(i) } else { dir.top },
+                });
+            }
+        }
+        if reported.elapsed() >= REPORT_EVERY {
+            report(&stats, &mut sv, &dir.path, progress);
+            reported = std::time::Instant::now();
         }
     }
-    stats.skipped = skipped.get();
-    stats.system = system.get();
-    progress(&stats);
-    (out, stats)
+    if let Some(i) = sv.current {
+        sv.tops[i].done = true;
+    }
+    sv.fraction = 1.0;
+    report(&stats, &mut sv, root, progress);
+    (out, stats, sv.held)
 }
 
 #[cfg(test)]
@@ -384,5 +534,60 @@ mod tests {
             &mut |_| {},
         );
         assert_eq!(c.len(), 4);
+    }
+
+    #[test]
+    fn the_survey_rises_to_one_and_says_where_the_files_are() {
+        let d = tempfile::tempdir().unwrap();
+        mk(d.path(), "top.txt", b"t");
+        mk(d.path(), "A/a1.txt", b"aa");
+        mk(d.path(), "A/x/a2.txt", b"aaa");
+        mk(d.path(), "A/y/a3.txt", b"aaaa");
+        mk(d.path(), "B/b1.txt", b"bbbbb");
+        let mut seen: Vec<Survey> = Vec::new();
+        let (c, s, held) = survey(
+            d.path(),
+            true,
+            Kind::All,
+            Filter::default(),
+            &mut |_, sv| seen.push(sv.clone()),
+        );
+        assert_eq!(c.len(), 5);
+        assert_eq!(s.dirs, 5); // the root, A, A/x, A/y, B
+                               // the share read only rises, and ends at the whole tree
+        let f: Vec<f64> = seen.iter().map(|v| v.fraction).collect();
+        assert!(f.windows(2).all(|w| w[1] >= w[0]), "{f:?}");
+        assert_eq!(f.last().copied(), Some(1.0));
+        let last = seen.last().unwrap();
+        // the root's folders in name order, each with its files and bytes
+        let tops: Vec<(&str, u64, u64, bool)> = last
+            .tops
+            .iter()
+            .map(|t| (t.name.as_str(), t.files, t.bytes, t.done))
+            .collect();
+        assert_eq!(tops, [("A", 3, 9, true), ("B", 1, 5, true)]);
+        assert_eq!((last.root_files, last.root_bytes), (1, 1));
+        assert_eq!(last.folders, 5);
+        // every folder read and the files it held
+        assert_eq!(held.get(&d.path().join("A")), Some(&1));
+        assert_eq!(held.get(&d.path().join("A").join("x")), Some(&1));
+        assert_eq!(held.values().sum::<u64>(), 5);
+    }
+
+    #[test]
+    fn the_survey_of_one_folder_reads_only_it() {
+        let d = tempfile::tempdir().unwrap();
+        mk(d.path(), "a.txt", b"a");
+        mk(d.path(), "sub/b.txt", b"b");
+        let (c, s, _) = survey(
+            d.path(),
+            false,
+            Kind::All,
+            Filter::default(),
+            &mut |_, _| {},
+        );
+        assert_eq!(c.len(), 1);
+        // the root and the folder seen in it, not entered
+        assert_eq!(s.dirs, 2);
     }
 }

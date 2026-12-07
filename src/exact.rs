@@ -38,6 +38,9 @@ pub enum Stage {
     Verify,
     Decode,
     Match,
+    /// The geometric fit of the pairs the cheaper evidence left in doubt
+    /// (Phase 20: it ran under a finished MATCH count, which looked stuck).
+    Fit,
     Frames,
 }
 
@@ -51,6 +54,7 @@ impl Stage {
             Stage::Verify => "VERIFY",
             Stage::Decode => "DECODE",
             Stage::Match => "MATCH",
+            Stage::Fit => "FIT",
             Stage::Frames => "FRAMES",
         }
     }
@@ -128,15 +132,6 @@ pub fn find_groups(
     }
     by_size.retain(|_, v| v.len() >= 2);
 
-    // hard links: two names for one file share a size, so the check is
-    // only needed (and only paid for) inside size groups
-    for v in by_size.values_mut() {
-        let before = v.len();
-        collapse_hardlinks(v);
-        stats.hardlinks_collapsed += (before - v.len()) as u64;
-    }
-    by_size.retain(|_, v| v.len() >= 2);
-
     let mut pool: Vec<Candidate> = by_size.into_values().flatten().collect();
     pool.sort_by(|a, b| a.path.cmp(&b.path));
     stats.size_sharing = pool.len() as u64;
@@ -153,26 +148,44 @@ pub fn find_groups(
     let n = pool.len() as u64;
     let done = AtomicU64::new(0);
     progress.tick(Stage::Sample, 0, n);
-    let sampled: Vec<(Candidate, io::Result<[u8; 32]>)> = pool
+    // the sample and the file's identity from one open (Phase 20): hard
+    // links — two names for one file — were found by opening every file
+    // that shares a size a second time, one after another, before this
+    // stage could say anything; on Windows that is the minute a large
+    // folder sat at `size 0 / N`
+    let sampled: Vec<(Candidate, io::Result<Sampled>)> = pool
         .into_par_iter()
         .map(|c| {
-            let h = sample_hash(&c.path, c.size);
+            let h = sample_file(&c.path, c.size, MID_FROM);
             let d = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress.tick(Stage::Sample, d, n);
             (c, h)
         })
         .collect();
 
-    let mut by_sample: HashMap<(u64, [u8; 32]), Vec<Candidate>> = HashMap::new();
+    let mut by_sample: HashMap<SampleKey, Vec<(Candidate, Option<Identity>)>> = HashMap::new();
     for (c, h) in sampled {
         match h {
-            Ok(h) => {
+            Ok(s) => {
                 stats.bytes_sampled += sample_bytes(c.size);
-                by_sample.entry((c.size, h)).or_default().push(c);
+                by_sample
+                    .entry((c.size, s.hash))
+                    .or_default()
+                    .push((c, s.id));
             }
             Err(_) => stats.unreadable += 1,
         }
     }
+    // hard links share every byte, so they meet here: one name stays
+    let mut by_sample: HashMap<(u64, [u8; 32]), Vec<Candidate>> = by_sample
+        .into_iter()
+        .map(|(k, v)| {
+            let before = v.len();
+            let kept = collapse_hardlinks(v);
+            stats.hardlinks_collapsed += (before - kept.len()) as u64;
+            (k, kept)
+        })
+        .collect();
     by_sample.retain(|_, v| v.len() >= 2);
     stats.sample_sharing = by_sample.values().map(|v| v.len() as u64).sum();
     progress.done(Stage::Sample, &stats);
@@ -268,12 +281,46 @@ fn finish(groups: &mut [Group]) {
     });
 }
 
-fn collapse_hardlinks(v: &mut Vec<Candidate>) {
-    let mut seen: HashSet<same_file::Handle> = HashSet::new();
-    v.retain(|c| match same_file::Handle::from_path(&c.path) {
-        Ok(h) => seen.insert(h),
-        Err(_) => true, // unreadable now; the sample stage will count it
-    });
+/// What a file is, not what it is called: its volume and file index
+/// (Windows) or device and inode (Unix), from the open file. Two names for
+/// one file have one identity.
+type Identity = (u64, u64);
+
+#[cfg(unix)]
+fn identity(f: &File) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    f.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn identity(f: &File) -> Option<Identity> {
+    winapi_util::file::information(f)
+        .ok()
+        .map(|i| (i.volume_serial_number(), i.file_index()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn identity(_: &File) -> Option<Identity> {
+    None
+}
+
+/// One name of each file, in the order given; a file whose identity could
+/// not be read stays.
+fn collapse_hardlinks(v: Vec<(Candidate, Option<Identity>)>) -> Vec<Candidate> {
+    let mut seen: HashSet<Identity> = HashSet::new();
+    v.into_iter()
+        .filter(|(_, id)| id.is_none_or(|id| seen.insert(id)))
+        .map(|(c, _)| c)
+        .collect()
+}
+
+/// Files that may be copies of one another: their size and sample hash.
+type SampleKey = (u64, [u8; 32]);
+
+/// A file's sample hash and its identity.
+struct Sampled {
+    hash: [u8; 32],
+    id: Option<Identity>,
 }
 
 pub fn sample_bytes(size: u64) -> u64 {
@@ -294,7 +341,12 @@ pub fn sample_hash(path: &Path, size: u64) -> io::Result<[u8; 32]> {
 }
 
 fn sample_hash_from(path: &Path, size: u64, mid_from: u64) -> io::Result<[u8; 32]> {
+    sample_file(path, size, mid_from).map(|s| s.hash)
+}
+
+fn sample_file(path: &Path, size: u64, mid_from: u64) -> io::Result<Sampled> {
     let mut f = File::open(path)?;
+    let id = identity(&f);
     let mut hasher = blake3::Hasher::new();
     if size <= 2 * WINDOW {
         let mut buf = Vec::with_capacity(size as usize);
@@ -313,7 +365,10 @@ fn sample_hash_from(path: &Path, size: u64, mid_from: u64) -> io::Result<[u8; 32
         f.read_exact(&mut buf)?;
         hasher.update(&buf);
     }
-    Ok(*hasher.finalize().as_bytes())
+    Ok(Sampled {
+        hash: *hasher.finalize().as_bytes(),
+        id,
+    })
 }
 
 /// Full-content BLAKE3 with a buffered sequential read.

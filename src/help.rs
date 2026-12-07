@@ -22,23 +22,23 @@ pub fn page(r: &Renderer) {
 
     let lines = vec![
         {
-            // the build on the right of the page's first line, where the
-            // rule under it ends
-            let left = " dedupe  the deduplifier";
+            // the name on the brand's amber plate, as the menu and every
+            // run carry it (Phase 20: the page had a plain name over a
+            // rule), the build on the right
+            let plate = if t.color {
+                "\x1b[1;38;2;24;22;18;48;2;255;176;0m dedupe \x1b[0m".to_string()
+            } else {
+                t.paint_bold(Role::Plate, "dedupe")
+            };
+            let left = format!(" {plate}  {}", d("the deduplifier"));
             let id = crate::build_id();
             let gap = t
                 .width
-                .saturating_sub(1 + visible_width(left) + visible_width(&id))
+                .saturating_sub(1 + visible_width(&left) + visible_width(&id))
                 .max(2);
-            format!(
-                " {}  {}{}{}",
-                t.paint_bold(Role::Plate, "dedupe"),
-                d("the deduplifier"),
-                " ".repeat(gap),
-                t.paint(Role::Rule, &id)
-            )
+            format!("{left}{}{}", " ".repeat(gap), t.paint(Role::Rule, &id))
         },
-        t.rule(),
+        String::new(),
         format!(
             " {} {} {} {} {} {}",
             p("dedupe"),
@@ -132,7 +132,11 @@ pub fn page(r: &Renderer) {
         ),
         row(
             p(&fit("near", 8)),
-            "resized, cropped, rotated, re-encoded, boxed copies are found too",
+            "resized, rotated, mirrored, re-encoded, boxed copies are found too",
+        ),
+        row(
+            p(&fit("crops", 8)),
+            "and heavy edits with the deep model; dedupe doctor installs it",
         ),
         row(
             p(&fit("keep", 8)),
@@ -146,7 +150,7 @@ pub fn page(r: &Renderer) {
             p(&fit("journal", 8)),
             "written only when milk or purge changes something",
         ),
-        t.rule(),
+        String::new(),
         format!(
             " {} {}",
             d(g.bullet),

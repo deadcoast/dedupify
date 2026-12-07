@@ -43,10 +43,12 @@ pub(crate) fn batch(inv: &Invocation, r: &Renderer) -> i32 {
     // what left: a file the move could not take, or one it did not reach
     // (an interrupt), is where it was
     let failed: HashSet<&Path> = acted.failed.iter().map(|(p, _)| p.as_path()).collect();
+    // the run says what it reached: asking each file whether it is still
+    // there was a pause of its own on a large folder (Phase 20)
     let moved: Vec<Moved> = list
         .iter()
+        .take(acted.reached)
         .filter(|it| it.taken() && !failed.contains(it.path))
-        .filter(|it| inv.dry_run || !it.path.exists())
         .map(|it| Moved {
             path: it.path.to_path_buf(),
             keeper: it.keeper.to_path_buf(),
@@ -58,7 +60,7 @@ pub(crate) fn batch(inv: &Invocation, r: &Renderer) -> i32 {
         })
         .collect();
     if !moved.is_empty() {
-        let lines = from_lines(&r.theme, &moved, &inv.root, inv.dry_run);
+        let lines = from_lines(&r.theme, &moved, &inv.root, &f.held);
         r.blank();
         for l in lines {
             r.line(&l);
@@ -75,20 +77,27 @@ pub(crate) fn batch(inv: &Invocation, r: &Renderer) -> i32 {
 }
 
 /// On a terminal, after a batch that moved something: look in `_milked`,
-/// take it all back, or be done. Not a question: enter ends it.
+/// take it all back, or be done. Not a question: enter ends it. In a held
+/// session (from the menu, Phase 20) the bar is also the closing bar:
+/// enter goes back to the menu, q quits.
 fn end_bar(inv: &Invocation, r: &Renderer, journal: Option<&str>, code: i32) -> i32 {
+    use crate::session::{self, End};
     use crate::workspace::{pause, state::Key};
     let milked = inv.root.join(MILKED_DIR);
+    let open = format!("open {MILKED_DIR}");
+    let held = session::held();
+    let parts: Vec<(&str, &str)> = if held {
+        vec![
+            ("o", &open),
+            ("u", "undo it all"),
+            ("enter", "menu"),
+            ("q", "quit"),
+        ]
+    } else {
+        vec![("o", &open), ("u", "undo it all"), ("enter", "done")]
+    };
     loop {
-        let k = pause(
-            r,
-            &[
-                ("o", &format!("open {MILKED_DIR}")),
-                ("u", "undo it all"),
-                ("enter", "done"),
-            ],
-        );
-        match k {
+        match pause(r, &parts) {
             Key::Char('o') => {
                 let _ = crate::preview::open(&milked);
             }
@@ -96,6 +105,15 @@ fn end_bar(inv: &Invocation, r: &Renderer, journal: Option<&str>, code: i32) -> 
                 r.blank();
                 return super::act_undo_which(inv, r, journal);
             }
+            Key::Enter if held => {
+                session::choose(End::Menu);
+                return code;
+            }
+            Key::Char('q') | Key::Esc | Key::Quit if held => {
+                session::choose(End::Quit);
+                return code;
+            }
+            _ if held => {}
             _ => return code,
         }
     }
@@ -123,21 +141,41 @@ fn parent_of(p: &Path) -> PathBuf {
 /// byte-for-byte groups: in a lookalike group the keeper is the better
 /// picture, which a folder does not outrank. Returns the keepers moved.
 pub(crate) fn cohere(f: &mut Found) -> usize {
-    let key = |a: &Path, b: &Path| -> (PathBuf, PathBuf) {
-        if a <= b {
-            (a.to_path_buf(), b.to_path_buf())
+    // folders as numbers: a pair of numbers hashes and sorts where a pair
+    // of paths took a third of a second over 56,000 pairs (Phase 20)
+    let mut ids: HashMap<PathBuf, u32> = HashMap::new();
+    let mut names: Vec<PathBuf> = Vec::new();
+    let dirs_of: Vec<Vec<u32>> = f
+        .groups
+        .iter()
+        .map(|g| {
+            g.members
+                .iter()
+                .map(|m| {
+                    let d = parent_of(&m.path);
+                    *ids.entry(d).or_insert_with_key(|d| {
+                        names.push(d.clone());
+                        (names.len() - 1) as u32
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    let key = |a: u32, b: u32| -> (u32, u32) {
+        if names[a as usize] <= names[b as usize] {
+            (a, b)
         } else {
-            (b.to_path_buf(), a.to_path_buf())
+            (b, a)
         }
     };
     // votes per pair: (for the first, for the second)
-    let mut votes: HashMap<(PathBuf, PathBuf), (u32, u32)> = HashMap::new();
-    for g in &f.groups {
-        let kd = parent_of(&g.members[0].path);
-        let dirs: BTreeSet<PathBuf> = g.members.iter().map(|m| parent_of(&m.path)).collect();
-        for d in dirs.iter().filter(|d| **d != kd) {
-            let k = key(&kd, d);
-            let e = votes.entry(k.clone()).or_default();
+    let mut votes: HashMap<(u32, u32), (u32, u32)> = HashMap::new();
+    for dirs in &dirs_of {
+        let kd = dirs[0];
+        let set: BTreeSet<u32> = dirs.iter().copied().filter(|&d| d != kd).collect();
+        for d in set {
+            let k = key(kd, d);
+            let e = votes.entry(k).or_default();
             if kd == k.0 {
                 e.0 += 1;
             } else {
@@ -145,39 +183,39 @@ pub(crate) fn cohere(f: &mut Found) -> usize {
             }
         }
     }
-    let mut pairs: Vec<((PathBuf, PathBuf), (u32, u32))> = votes.into_iter().collect();
+    let mut pairs: Vec<((u32, u32), (u32, u32))> = votes.into_iter().collect();
     pairs.sort_by(|a, b| {
-        (b.1 .0 + b.1 .1)
-            .cmp(&(a.1 .0 + a.1 .1))
-            .then(a.0.cmp(&b.0))
+        (b.1 .0 + b.1 .1).cmp(&(a.1 .0 + a.1 .1)).then_with(|| {
+            (&names[a.0 .0 as usize], &names[a.0 .1 as usize])
+                .cmp(&(&names[b.0 .0 as usize], &names[b.0 .1 as usize]))
+        })
     });
-    let winner: HashMap<(PathBuf, PathBuf), PathBuf> = pairs
+    let winner: HashMap<(u32, u32), u32> = pairs
         .iter()
         .filter(|(_, (a, b))| a != b)
-        .map(|(k, (a, b))| (k.clone(), if a > b { k.0.clone() } else { k.1.clone() }))
+        .map(|(k, (a, b))| (*k, if a > b { k.0 } else { k.1 }))
         .collect();
-    let strength: HashMap<(PathBuf, PathBuf), usize> = pairs
+    let strength: HashMap<(u32, u32), usize> = pairs
         .iter()
         .enumerate()
-        .map(|(i, (k, _))| (k.clone(), i))
+        .map(|(i, (k, _))| (*k, i))
         .collect();
     let mut moves: Vec<(usize, usize)> = Vec::new();
-    for (gi, g) in f.groups.iter().enumerate() {
-        let kd = parent_of(&g.members[0].path);
+    for (gi, dirs) in dirs_of.iter().enumerate() {
+        let kd = dirs[0];
         // the other folders of the group, by the strength of their pair
-        let mut others: Vec<(usize, PathBuf)> = g
-            .members
+        let mut others: Vec<(usize, u32)> = dirs
             .iter()
-            .map(|m| parent_of(&m.path))
-            .filter(|d| *d != kd)
+            .copied()
+            .filter(|&d| d != kd)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter_map(|d| strength.get(&key(&kd, &d)).map(|&s| (s, d)))
+            .filter_map(|d| strength.get(&key(kd, d)).map(|&s| (s, d)))
             .collect();
         others.sort();
         for (_, d) in others {
-            if winner.get(&key(&kd, &d)) == Some(&d) {
-                if let Some(i) = g.members.iter().position(|m| parent_of(&m.path) == d) {
+            if winner.get(&key(kd, d)) == Some(&d) {
+                if let Some(i) = dirs.iter().position(|&m| m == d) {
                     moves.push((gi, i));
                 }
                 break;
@@ -226,18 +264,20 @@ struct From {
     words: Vec<String>,
 }
 
-/// The files under `d` (relative to `root`): its whole tree when it was
-/// raised as a mirror, else the folder's own files. `_milked` not counted.
-fn files_in(root: &Path, d: &Path, tree: bool) -> u64 {
+/// The files under `d` (relative to `root`) when the walk read them: its
+/// whole tree when it was raised as a mirror, else the folder's own files.
+/// From the walk's own count (`held`): walking a mirror again, after the
+/// move, was seconds of nothing on screen on a large backup (Phase 20).
+fn files_in(held: &HashMap<PathBuf, u64>, root: &Path, d: &Path, tree: bool) -> u64 {
     let abs = root.join(d);
-    let milked = root.join(MILKED_DIR);
-    walkdir::WalkDir::new(&abs)
-        .max_depth(if tree { usize::MAX } else { 1 })
-        .into_iter()
-        .filter_entry(|e| e.path() != milked)
-        .flatten()
-        .filter(|e| e.file_type().is_file())
-        .count() as u64
+    if tree {
+        held.iter()
+            .filter(|(p, _)| p.starts_with(&abs))
+            .map(|(_, n)| n)
+            .sum()
+    } else {
+        held.get(&abs).copied().unwrap_or(0)
+    }
 }
 
 fn shown(p: &Path, root: &Path) -> String {
@@ -350,7 +390,12 @@ fn keepers_short(k: &BTreeSet<PathBuf>, root: &Path) -> String {
 /// then the copies that sat beside their keepers. Each line: the folder;
 /// how many left it; a bar of that against the files it held (`all` when
 /// it is empty now); what they were; where their keepers are.
-pub(crate) fn from_lines(t: &Theme, moved: &[Moved], root: &Path, dry: bool) -> Vec<String> {
+pub(crate) fn from_lines(
+    t: &Theme,
+    moved: &[Moved],
+    root: &Path,
+    held_by: &HashMap<PathBuf, u64>,
+) -> Vec<String> {
     let rel = |p: &Path| -> PathBuf {
         p.strip_prefix(root)
             .map(Path::to_path_buf)
@@ -475,18 +520,11 @@ pub(crate) fn from_lines(t: &Theme, moved: &[Moved], root: &Path, dry: bool) -> 
             }
         )
     ));
-    // the files each folder held: what is there now and what left it
+    // the files each folder held when the walk read it
     let held: Vec<u64> = rows
         .iter()
         .take(shown_rows)
-        .map(|(d, lifted, f)| {
-            let now = files_in(root, d, *lifted);
-            if dry {
-                now
-            } else {
-                now + f.count
-            }
-        })
+        .map(|(d, lifted, _)| files_in(held_by, root, d, *lifted))
         .collect();
     // the widest share word on screen: `all`, or `of` and the count
     let share_word_w = rows
@@ -520,7 +558,9 @@ pub(crate) fn from_lines(t: &Theme, moved: &[Moved], root: &Path, dry: bool) -> 
         ));
         let mut used = 1 + name_w + 2 + count_w;
         // the share: a bar where there is room, then `all` or `of N`
-        let share_w = (if bar_w > 0 { 1 + bar_w } else { 0 }) + 1 + share_word_w;
+        // two spaces and the bar, then a space and the word (a row with no
+        // share holds the same cells: Phase 20, its words sat one left)
+        let share_w = (if bar_w > 0 { 2 + bar_w } else { 0 }) + 1 + share_word_w;
         match share {
             Some((n, of)) => {
                 if bar_w > 0 {
@@ -723,10 +763,22 @@ mod tests {
             size: 900,
             words: None,
         });
+        // what the walk read before the move
+        let held: HashMap<PathBuf, u64> = [
+            ("Pictures/Backup (old drive)/2019/01-Jan", 3),
+            ("Pictures/Backup (old drive)/2019/02-Feb", 3),
+            ("Pictures/2019/01-Jan", 3),
+            ("Pictures/2019/02-Feb", 3),
+            ("Pictures/2020", 2),
+            ("Downloads", 2),
+        ]
+        .into_iter()
+        .map(|(d, n)| (root.join(d), n))
+        .collect();
         for unicode in [true, false] {
             for w in 40..=200 {
                 let t = Theme::custom(true, unicode, w, true);
-                let lines = from_lines(&t, &moved, &root, false);
+                let lines = from_lines(&t, &moved, &root, &held);
                 assert_eq!(lines.len(), 4, "{w}: {lines:#?}");
                 for l in &lines {
                     assert!(visible_width(l) < w, "{w}: {l:?}");

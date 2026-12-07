@@ -106,9 +106,10 @@ impl Renderer {
     }
 
     pub fn header(&self, inv: &Invocation) {
-        // the doctor's page keeps its own frame: a rule under the header
-        // and one over its verdict
-        let folding = self.folding() && inv.command != Command::Doctor;
+        // the doctor's page keeps its own frame when piped: a rule under
+        // the header and one over its verdict; on a terminal it is drawn
+        // as a run is (Phase 20)
+        let folding = self.folding() && (inv.command != Command::Doctor || self.theme.live);
         self.line(&self.header_text(inv, folding, self.theme.width));
         if folding {
             self.blank();

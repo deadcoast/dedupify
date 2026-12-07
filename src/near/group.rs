@@ -306,6 +306,11 @@ pub fn group(
             _ => by_group.push((gi, vec![mi])),
         }
     }
+    let fit_total = stats.fits;
+    let fit_done = std::sync::atomic::AtomicU64::new(0);
+    if fit_total > 0 {
+        progress.tick(Stage::Fit, 0, fit_total);
+    }
     let fits: Vec<((usize, usize), Option<Fit>)> = by_group
         .into_par_iter()
         .flat_map(|(gi, mis)| {
@@ -316,6 +321,8 @@ pub fn group(
                     let f = keeper
                         .as_ref()
                         .and_then(|k| Some(geometry::fit(k, &geometry::thumb_of(m)?)));
+                    let d = fit_done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    progress.tick(Stage::Fit, d, fit_total);
                     ((gi, mi), f)
                 })
                 .collect::<Vec<_>>()

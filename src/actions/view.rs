@@ -287,19 +287,32 @@ impl Found {
             .chain(self.video.iter().map(|g| g as &dyn GroupView))
     }
 
-    /// On-screen group `i` (0-based).
+    /// On-screen group `i` (0-based), by index into its list: walking
+    /// the chained lists to `i` made `batch`'s keeper moves quadratic
+    /// (half a second for 4,926 groups, Phase 20).
     pub(crate) fn view(&self, i: usize) -> Option<&dyn GroupView> {
-        self.views().nth(i)
+        let (e, n) = (self.groups.len(), self.near.len());
+        if i < e {
+            Some(&self.groups[i])
+        } else if i < e + n {
+            Some(&self.near[i - e])
+        } else {
+            self.video.get(i - e - n).map(|g| g as &dyn GroupView)
+        }
     }
 
     /// On-screen group `i` (0-based), to change.
     pub(crate) fn view_mut(&mut self, i: usize) -> Option<&mut dyn GroupView> {
-        self.groups
-            .iter_mut()
-            .map(|g| g as &mut dyn GroupView)
-            .chain(self.near.iter_mut().map(|g| g as &mut dyn GroupView))
-            .chain(self.video.iter_mut().map(|g| g as &mut dyn GroupView))
-            .nth(i)
+        let (e, n) = (self.groups.len(), self.near.len());
+        if i < e {
+            Some(&mut self.groups[i])
+        } else if i < e + n {
+            Some(&mut self.near[i - e])
+        } else {
+            self.video
+                .get_mut(i - e - n)
+                .map(|g| g as &mut dyn GroupView)
+        }
     }
 }
 
@@ -340,6 +353,7 @@ mod tests {
             videos_seen: 0,
             video_tools_missing: false,
             stalled: Vec::new(),
+            held: Default::default(),
         };
         assert_eq!(f.group_count(), 2);
         let order: Vec<&Path> = f.views().map(|g| g.path(0)).collect();

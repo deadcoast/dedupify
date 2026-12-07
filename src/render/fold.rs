@@ -69,7 +69,7 @@ pub enum Hue {
 impl Hue {
     pub(crate) fn rgb(self) -> Rgb {
         match self {
-            Hue::Files => PLATE,
+            Hue::Files => SURVEY,
             Hue::Copies => Rgb(0xFF, 0xB0, 0x00),
             Hue::Similar => Rgb(0x5F, 0xB3, 0xFF),
             Hue::Video => Rgb(0xB4, 0x8C, 0xFF),
@@ -118,6 +118,10 @@ struct Live {
     detail: String,
     /// The film strip under the line, on a long pass (`strip_open`).
     strip: Option<Strip>,
+    /// The survey: the walk of the folder, drawn apart (`survey`).
+    survey: Option<SurveyState>,
+    /// Waiting on one thing with no count (`wait`): the phase alone.
+    waiting: bool,
     /// The track's ribs: how far they have run, when last drawn.
     ribs: Mutex<(f64, Instant)>,
 }
@@ -142,6 +146,8 @@ pub(crate) fn open(t: &Theme, hue: Hue) {
         drawn: now,
         detail: String::new(),
         strip: None,
+        survey: None,
+        waiting: false,
         ribs: Mutex::new((0.0, now)),
     });
     STRIP_ON.store(false, Ordering::SeqCst);
@@ -185,6 +191,24 @@ pub(crate) fn step(phase: &'static str, done: u64, total: Option<u64>, detail: S
         l.done = done;
         l.total = total;
         l.detail = detail;
+        l.waiting = false;
+    }
+}
+
+/// The live section waits on one thing that has no count (loading the
+/// deep model, asking for ffmpeg): its phase alone, the comet running.
+/// Opens `hue`'s section first if it is not the live one. (Phase 20: these
+/// were the moments no line was live, a pause with nothing on screen.)
+pub(crate) fn wait(t: &Theme, hue: Hue, phase: &'static str) {
+    if current() != Some(hue) {
+        open(t, hue);
+    }
+    if let Some(l) = lock(&LIVE).as_mut() {
+        l.phase = phase;
+        l.done = 0;
+        l.total = None;
+        l.detail = String::new();
+        l.waiting = true;
     }
 }
 
@@ -251,7 +275,11 @@ fn start_ticker() {
                     let now = Instant::now();
                     l.roll(now);
                     let mut frame = format!("\r{}\x1b[K", live_line(l, now));
-                    if let Some(rows) = strip_lines(l, now) {
+                    let rows = match strip_lines(l, now) {
+                        Some(r) => Some(r),
+                        None => survey_lines(l, now),
+                    };
+                    if let Some(rows) = rows {
                         // the strip under the line, then back up to it
                         let n = rows.len();
                         for r in rows {
@@ -396,12 +424,14 @@ fn live_line(l: &Live, now: Instant) -> String {
     let mut b = Brush::new(t);
     b.raw(" ");
 
-    // the orbit, breathing
+    // the orbit, breathing; the survey's sweep, a quarter turn a frame
     let frame = (secs / 0.09) as usize % 4;
-    let spin = if t.unicode {
-        ORBIT[frame]
-    } else {
+    let spin = if !t.unicode {
         ORBIT_ASCII[frame]
+    } else if l.survey.is_some() {
+        SWEEP[frame]
+    } else {
+        ORBIT[frame]
     };
     b.put(
         hue.lerp(Rgb::WHITE, 0.15 + 0.35 * wave(secs, 1.1)),
@@ -433,7 +463,11 @@ fn live_line(l: &Live, now: Instant) -> String {
         } else {
             ("=", "-", "=")
         };
+        if let Some(sv) = &l.survey {
+            survey_track(&mut b, sv, hue, cells, secs);
+        }
         match l.total {
+            _ if l.survey.is_some() => {}
             Some(total) if total > 0 => {
                 let p = (l.shown / total as f64).clamp(0.0, 1.0);
                 let f = p * cells as f64;
@@ -479,13 +513,17 @@ fn live_line(l: &Live, now: Instant) -> String {
     let used = 1 + 1 + 1 + LABEL + 1 + if cells > 0 { cells + 2 } else { 0 };
     let room = t.width.saturating_sub(used + 2 + width(&clock) + 1);
     let mut words: Vec<(Rgb, bool, String)> = Vec::new();
-    if !l.phase.is_empty() {
-        words.push((DIM, false, format!("{} ", l.phase)));
-    }
-    let shown = fmt_count(l.shown.round() as u64);
-    words.push((PLATE, true, shown));
-    if let Some(total) = l.total {
-        words.push((DIM, false, format!(" / {}", fmt_count(total))));
+    if l.waiting {
+        words.push((DIM, false, l.phase.to_string()));
+    } else {
+        if !l.phase.is_empty() {
+            words.push((DIM, false, format!("{} ", l.phase)));
+        }
+        let shown = fmt_count(l.shown.round() as u64);
+        words.push((PLATE, true, shown));
+        if let Some(total) = l.total {
+            words.push((DIM, false, format!(" / {}", fmt_count(total))));
+        }
     }
     if !l.detail.is_empty() {
         words.push((DIM, false, format!(" {}", l.detail)));
@@ -786,6 +824,338 @@ fn still_cell(f: &Still, x: usize, r: usize, now: Instant) -> (&'static str, Rgb
     (crate::workspace::QUADS[m], fg, bg)
 }
 
+// ---------------------------------------------------------------------------
+// the survey (Phase 20): the walk of the folder, before a file is opened
+// ---------------------------------------------------------------------------
+
+/// The survey's colour, the files section's: a surveyor's aqua, apart
+/// from the sections that work on what it finds. [CLAUDE]
+pub(crate) const SURVEY: Rgb = Rgb(0x3E, 0xD6, 0xD0);
+
+/// The survey's turn: a radar's sweep, a quarter a frame.
+const SWEEP: [&str; 4] = ["◴", "◷", "◶", "◵"];
+
+/// The board shows after the walk has run this long, so a small folder's
+/// survey is one line that folds.
+const BOARD_AFTER: Duration = Duration::from_millis(600);
+
+/// Folder rows on the board.
+pub(crate) const BOARD_TOPS: usize = 4;
+
+/// One of the root's folders on the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoardRow {
+    pub name: String,
+    pub files: u64,
+    pub bytes: u64,
+    /// The walk is in it.
+    pub reading: bool,
+}
+
+/// What the board under the survey's line shows, chosen by the walk's
+/// caller: where the walk is, the root's folders that hold the most so far
+/// with the one it is in, and the rest summed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Board {
+    pub trail: Vec<String>,
+    pub rows: Vec<BoardRow>,
+    /// The largest of the root's folders so far (the rows' bars' scale).
+    pub largest: u64,
+    pub more_folders: u64,
+    pub more_files: u64,
+    /// The root's folders the walk has not reached.
+    pub to_read: u64,
+    pub root_files: u64,
+}
+
+struct SurveyState {
+    /// The share of the tree read, and as drawn (it rolls toward it).
+    fraction: f64,
+    shown: f64,
+    board: Board,
+    /// Files counted, sampled four times a second: the rate.
+    samples: VecDeque<(Instant, u64)>,
+    /// The board is on screen, and the most rows it has had (it never
+    /// shrinks while the walk lasts, so the screen does not jump).
+    open: bool,
+    height: usize,
+}
+
+/// The walk's step: `files` found, the words after the count, the share
+/// of the tree read and the board. Opens the survey on the files line.
+pub(crate) fn survey(files: u64, detail: String, fraction: f64, board: Board) {
+    if let Some(l) = lock(&LIVE).as_mut() {
+        if l.hue != Hue::Files {
+            return;
+        }
+        l.phase = "reading";
+        l.done = files;
+        l.total = None;
+        l.detail = detail;
+        l.waiting = false;
+        let sv = l.survey.get_or_insert_with(|| SurveyState {
+            fraction: 0.0,
+            shown: 0.0,
+            board: Board::default(),
+            samples: VecDeque::new(),
+            open: false,
+            height: 0,
+        });
+        sv.fraction = fraction.clamp(0.0, 1.0);
+        sv.board = board;
+    }
+}
+
+/// The survey's track: a surveyor's tape — heavy dashes over a light
+/// dashed groove, filling with the share of the tree read — and a beam
+/// sweeping back and forth across it, brighter where it has read. The
+/// sections that work on what it finds fill a solid rule and run ribs
+/// back through it; this one measures.
+fn survey_track(b: &mut Brush, sv: &SurveyState, hue: Rgb, cells: usize, secs: f64) {
+    let (on, off, head) = if b.t.unicode {
+        ("╍", "┄", "╸")
+    } else {
+        (":", ".", ":")
+    };
+    let f = sv.shown * cells as f64;
+    let full = f.floor() as usize;
+    let half = f - full as f64 >= 0.5;
+    // the beam: eased back and forth over the whole tape, 1.6 s a pass
+    let u = (secs / 1.6).rem_euclid(2.0);
+    let u = if u > 1.0 { 2.0 - u } else { u };
+    let eased = 0.5 - 0.5 * (u * std::f64::consts::PI).cos();
+    let beam = eased * (cells as f64 - 1.0);
+    for i in 0..cells {
+        let lit = (1.0 - (i as f64 - beam).abs() / 2.5).max(0.0);
+        if i < full {
+            let base = hue.lerp(GROOVE, 0.45 - 0.45 * i as f64 / cells as f64);
+            b.put(base.lerp(Rgb::WHITE, 0.45 * lit), false, on);
+        } else if i == full && half {
+            b.put(hue.lerp(Rgb::WHITE, 0.3 * lit), false, head);
+        } else {
+            b.put(GROOVE.lerp(hue, 0.55 * lit), false, off);
+        }
+    }
+}
+
+/// The board under the survey's line (Phase 20), once the walk has run
+/// `BOARD_AFTER` on a terminal with the room the film strip asks:
+///
+/// ```text
+///    ┆ Projects › p141 › src                              3,904 a second
+///    ┆ Pictures   ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍   3,000 files   1.21 GB  ✓
+///    ┆ Projects   ╍╍╍╍╍                41,280 files    92 MB  ◴
+///    ┆ and 296 more folders · 2,013 files · 12 in the folder itself
+/// ```
+///
+/// Where the walk is, the root's folders that hold the most so far (the
+/// one it is in among them, its bar lit), each with its files, its bytes
+/// and whether it is read; then the rest in one line.
+fn survey_lines(l: &mut Live, now: Instant) -> Option<Vec<String>> {
+    let t = l.theme;
+    let hue = l.hue.rgb();
+    let done = l.done;
+    let opened = l.opened;
+    let sv = l.survey.as_mut()?;
+    let dt = FRAME.as_secs_f64();
+    let k = 1.0 - (-dt / 0.09).exp();
+    sv.shown += (sv.fraction - sv.shown) * k;
+    if (sv.fraction - sv.shown).abs() < 0.001 {
+        sv.shown = sv.fraction;
+    }
+    if sv
+        .samples
+        .back()
+        .is_none_or(|(at, _)| now.duration_since(*at) >= Duration::from_millis(250))
+    {
+        sv.samples.push_back((now, done));
+        while sv.samples.len() > 9 {
+            sv.samples.pop_front();
+        }
+    }
+    if !sv.open {
+        let rows = crossterm::terminal::size().map(|(_, r)| r).unwrap_or(0);
+        if now.duration_since(opened) < BOARD_AFTER
+            || !t.live
+            || !t.color
+            || !t.unicode
+            || rows < STRIP_MIN_ROWS
+            || t.width < STRIP_MIN_COLS
+        {
+            return None;
+        }
+        sv.open = true;
+    }
+    let secs = now.duration_since(opened).as_secs_f64();
+    Some(board_rows(&t, hue, sv, secs))
+}
+
+/// The board's rows, `t.width` wide at most.
+fn board_rows(t: &Theme, hue: Rgb, sv: &mut SurveyState, secs: f64) -> Vec<String> {
+    let t = *t;
+    let rail = |b: &mut Brush| {
+        b.raw("   ");
+        b.put(GROOVE.lerp(hue, 0.55), false, "┆");
+        b.raw(" ");
+    };
+    let mut rows: Vec<String> = Vec::new();
+
+    // every row from the rail to the line's right edge (where its clock
+    // ends): the left column the names, the right the figures
+    let edge = t.width.saturating_sub(1);
+    let pad_to = |b: &mut Brush, used: usize, want: usize| {
+        b.raw(&" ".repeat(want.saturating_sub(used)));
+    };
+
+    // where the walk is, and how fast it counts
+    let rate = match (sv.samples.front(), sv.samples.back()) {
+        (Some((a, da)), Some((z, dz))) if z > a => {
+            Some((dz - da) as f64 / z.duration_since(*a).as_secs_f64())
+        }
+        _ => None,
+    };
+    let rate_words = rate.map(|r| (fmt_count(r.round() as u64), " files a second"));
+    let rate_w = rate_words.as_ref().map_or(0, |(n, u)| n.len() + u.len());
+    let mut b = Brush::new(&t);
+    rail(&mut b);
+    let room = edge.saturating_sub(5 + rate_w + 3);
+    let trail = if sv.board.trail.is_empty() {
+        String::from("the folder itself")
+    } else {
+        sv.board.trail.join(" › ")
+    };
+    let trail = shorten_left(&trail, room);
+    b.put(GROOVE.lerp(PLATE, 0.7), false, &trail);
+    pad_to(&mut b, 5 + width(&trail), edge - rate_w);
+    if let Some((n, u)) = &rate_words {
+        b.put(PLATE, true, n);
+        b.put(DIM, false, u);
+    }
+    rows.push(b.done());
+
+    // the folders: name, a bar by bytes, files, bytes, read or reading
+    let name_w = 18usize.min(edge / 5);
+    // the figures' block on the right: "12,345 files   1.21 GB  ✓"
+    let figs_w = 7 + 6 + 3 + 9 + 2 + 1;
+    let bar_w = edge
+        .saturating_sub(5 + name_w + 2 + 3 + figs_w)
+        .clamp(8, 60);
+    let largest = sv.board.largest.max(1);
+    for r in &sv.board.rows {
+        let mut b = Brush::new(&t);
+        rail(&mut b);
+        let name = fit(&r.name, name_w);
+        b.put(
+            if r.reading {
+                PLATE
+            } else {
+                GROOVE.lerp(PLATE, 0.75)
+            },
+            r.reading,
+            &name,
+        );
+        b.raw(&" ".repeat(name_w - width(&name) + 2));
+        let f = r.bytes as f64 / largest as f64 * bar_w as f64;
+        let cells = if r.bytes > 0 {
+            (f.round() as usize).max(1)
+        } else {
+            0
+        };
+        for i in 0..bar_w {
+            if i < cells {
+                let c = if r.reading {
+                    // the folder in hand: a light runs along its bar
+                    let lit = wave(secs - i as f64 * 0.05, 1.2) * 0.35;
+                    hue.lerp(Rgb::WHITE, lit)
+                } else {
+                    hue.lerp(GROOVE, 0.45)
+                };
+                b.put(c, false, "╍");
+            } else {
+                b.put(GROOVE, false, "┄");
+            }
+        }
+        let files = fmt_count(r.files);
+        let bytes = fmt_bytes(r.bytes);
+        let used = 5 + name_w + 2 + bar_w;
+        pad_to(&mut b, used, edge - figs_w + 7 - files.len());
+        b.put(if r.reading { PLATE } else { DIM }, r.reading, &files);
+        b.put(DIM, false, " files");
+        b.raw(&" ".repeat(3 + 9usize.saturating_sub(bytes.len())));
+        b.put(DIM, false, &bytes);
+        b.raw("  ");
+        if r.reading {
+            b.put(hue, true, SWEEP[(secs / 0.09) as usize % 4]);
+        } else {
+            b.put(hue.lerp(GROOVE, 0.3), false, "✓");
+        }
+        rows.push(b.done());
+    }
+
+    // the rest, in one line
+    let mut parts: Vec<String> = Vec::new();
+    if sv.board.more_folders > 0 {
+        parts.push(format!(
+            "and {} more {} · {} {}",
+            fmt_count(sv.board.more_folders),
+            crate::util::plural(sv.board.more_folders, "folder", "folders"),
+            fmt_count(sv.board.more_files),
+            crate::util::plural(sv.board.more_files, "file", "files")
+        ));
+    }
+    if sv.board.root_files > 0 {
+        parts.push(format!(
+            "{} in the folder itself",
+            fmt_count(sv.board.root_files)
+        ));
+    }
+    if sv.board.to_read > 0 {
+        parts.push(format!(
+            "{} {} to read",
+            fmt_count(sv.board.to_read),
+            crate::util::plural(sv.board.to_read, "folder", "folders")
+        ));
+    }
+    if !parts.is_empty() {
+        let mut b = Brush::new(&t);
+        rail(&mut b);
+        b.put(DIM, false, &fit(&parts.join(" · "), edge.saturating_sub(5)));
+        rows.push(b.done());
+    }
+    // never shorter than it has been: blank rows hold the place
+    sv.height = sv.height.max(rows.len());
+    while rows.len() < sv.height {
+        let mut b = Brush::new(&t);
+        rail(&mut b);
+        rows.push(b.done());
+    }
+    rows
+}
+
+/// `s` in `room` cells, its start given up first: the end of a path is
+/// where the walk is.
+fn shorten_left(s: &str, room: usize) -> String {
+    if width(s) <= room {
+        return s.to_string();
+    }
+    if room < 2 {
+        return String::new();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut out: Vec<char> = Vec::new();
+    let mut used = 1;
+    for &c in chars.iter().rev() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if used + cw > room {
+            break;
+        }
+        used += cw;
+        out.push(c);
+    }
+    out.reverse();
+    format!("…{}", out.into_iter().collect::<String>())
+}
+
 /// A section's time: milliseconds under a second, where tenths would
 /// read `0.0 s` for most of the sections of a small folder.
 fn clock(d: Duration) -> String {
@@ -877,6 +1247,17 @@ pub(crate) fn within(t: &Theme, n: u64, groups: u64) -> String {
         t.paint_rgb_bold(PLATE, &fmt_count(n)),
         t.paint_rgb(DIM, "in"),
         count(t, groups, "group", "groups")
+    )
+}
+
+/// `63,900 in 5,376 folders`: the files section's count and the folders
+/// the survey read.
+pub(crate) fn within_folders(t: &Theme, n: u64, folders: u64) -> String {
+    format!(
+        "{} {} {}",
+        t.paint_rgb_bold(PLATE, &fmt_count(n)),
+        t.paint_rgb(DIM, "in"),
+        count(t, folders, "folder", "folders")
     )
 }
 
@@ -1329,6 +1710,8 @@ mod tests {
                     drawn: Instant::now(),
                     detail: "about 1 h 30 m left".into(),
                     strip: None,
+                    survey: None,
+                    waiting: false,
                     ribs: Mutex::new((0.0, Instant::now())),
                 };
                 lines.push(live_line(&l, Instant::now() + Duration::from_secs(4000)));
@@ -1338,6 +1721,72 @@ mod tests {
                         "{w} cells: {} cells: {}",
                         visible_width(&line),
                         strip_sgr(&line)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_survey_fits_every_width() {
+        let now = Instant::now();
+        for w in 60..=220 {
+            for unicode in [true, false] {
+                let t = Theme::custom(true, unicode, w, true);
+                let mut sv = SurveyState {
+                    fraction: 0.4,
+                    shown: 0.4,
+                    board: Board {
+                        trail: vec![
+                            "Phone Backup (Samsung S21, the old one)".into(),
+                            "DCIM".into(),
+                            "Camera".into(),
+                        ],
+                        rows: (0..4)
+                            .map(|i| BoardRow {
+                                name: format!("A folder with a very long name {i}"),
+                                files: 1_234_567,
+                                bytes: 987_654_321_000,
+                                reading: i == 2,
+                            })
+                            .collect(),
+                        largest: 987_654_321_000,
+                        more_folders: 12_345,
+                        more_files: 9_876_543,
+                        to_read: 4_321,
+                        root_files: 77,
+                    },
+                    samples: [(now, 0), (now + Duration::from_secs(2), 123_456)]
+                        .into_iter()
+                        .collect(),
+                    open: true,
+                    height: 0,
+                };
+                let rows = board_rows(&t, SURVEY, &mut sv, 3.0);
+                assert_eq!(rows.len(), 6);
+                let mut l = Live {
+                    theme: t,
+                    hue: Hue::Files,
+                    opened: now,
+                    phase: "reading",
+                    done: 1_234_567,
+                    total: None,
+                    shown: 1_234_567.0,
+                    drawn: now,
+                    detail: "1,234,567 files · 9.87 TB · 54,321 folders · about 40 m left".into(),
+                    strip: None,
+                    survey: None,
+                    waiting: false,
+                    ribs: Mutex::new((0.0, now)),
+                };
+                l.survey = Some(sv);
+                let line = live_line(&l, now + Duration::from_secs(90));
+                for r in rows.iter().chain(std::iter::once(&line)) {
+                    assert!(
+                        visible_width(r) < w,
+                        "{w} cells: {} cells: {}",
+                        visible_width(r),
+                        strip_sgr(r)
                     );
                 }
             }

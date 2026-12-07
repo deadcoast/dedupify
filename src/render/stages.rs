@@ -28,6 +28,8 @@ struct ProgressState {
     current: Option<StageLine>,
     last_draw: Instant,
     ticks: u64,
+    /// The survey: the whole time it foresaw, the last three seconds.
+    foresee: std::collections::VecDeque<(Instant, f64)>,
 }
 
 pub struct LiveProgress {
@@ -50,6 +52,7 @@ impl LiveProgress {
                 current: None,
                 last_draw: Instant::now(),
                 ticks: 0,
+                foresee: std::collections::VecDeque::new(),
             }),
         }
     }
@@ -157,6 +160,73 @@ impl LiveProgress {
 
 impl LiveProgress {
     /// The walk so far: a stage line, or the fold's `files` line.
+    /// The walk's step with where it is (Phase 20): in the fold, the
+    /// survey — its tape filling with the share of the tree read, the time
+    /// left once it can be told, the board under it.
+    pub fn survey(&self, s: &ScanStats, sv: &crate::walk::Survey) {
+        if !self.theme.fold {
+            return self.scan(s);
+        }
+        let mut detail = format!(
+            "{} · {} · {} {}",
+            plural(s.files, "file", "files"),
+            fmt_bytes(s.bytes),
+            fmt_count(sv.folders),
+            crate::util::plural(sv.folders, "folder", "folders")
+        );
+        if let Some(e) = self.survey_left(sv.fraction) {
+            detail.push_str(" · ");
+            detail.push_str(&e);
+        }
+        fold::survey(s.files, detail, sv.fraction, board_of(sv));
+    }
+
+    /// The survey's time left: the time so far times the share of the
+    /// tree still to read, by the walk's estimate. The estimate splits a
+    /// folder's share evenly among its subfolders, so on a lopsided tree
+    /// (three small folders beside one with most of the files) it runs
+    /// ahead and then crawls: the time left is said only once the whole
+    /// time it foresees has held within a fifth over the last three
+    /// seconds, after `ETA_AFTER`, and rounded as `eta_text` rounds.
+    fn survey_left(&self, fraction: f64) -> Option<String> {
+        let spent = fold::since_open().as_secs_f64();
+        let mut st = self.lock();
+        if !(0.02..1.0).contains(&fraction) {
+            return None;
+        }
+        let whole = spent / fraction;
+        let now = Instant::now();
+        st.foresee.push_back((now, whole));
+        while st
+            .foresee
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at).as_secs_f64() > 3.0)
+        {
+            st.foresee.pop_front();
+        }
+        let held = st
+            .foresee
+            .front()
+            .is_some_and(|(at, _)| now.duration_since(*at).as_secs_f64() > 2.5)
+            && {
+                let lo = st.foresee.iter().map(|f| f.1).fold(f64::MAX, f64::min);
+                let hi = st.foresee.iter().map(|f| f.1).fold(0.0, f64::max);
+                hi <= lo * 1.2
+            };
+        if spent < ETA_AFTER || !held {
+            return None;
+        }
+        about_left(whole - spent)
+    }
+
+    /// A pause before `stage` counts anything (loading the deep model,
+    /// looking for ffmpeg): its section live, with what it waits on.
+    pub(crate) fn wait(&self, stage: Stage, phase: &'static str) {
+        if self.theme.fold {
+            fold::wait(&self.theme, self.section_of(stage), phase);
+        }
+    }
+
     pub fn scan(&self, s: &ScanStats) {
         if self.theme.fold {
             fold::step(
@@ -189,7 +259,7 @@ impl LiveProgress {
             Stage::Scan => Hue::Files,
             Stage::Size | Stage::Sample | Stage::Hash => Hue::Copies,
             Stage::Verify => Hue::Verify,
-            Stage::Decode => Hue::Similar,
+            Stage::Decode | Stage::Fit => Hue::Similar,
             Stage::Frames => Hue::Video,
             Stage::Match => match fold::current() {
                 Some(Hue::Video) => Hue::Video,
@@ -220,7 +290,9 @@ impl LiveProgress {
                 "{} verified byte for byte",
                 t.paint(Role::Info, &fmt_count(p.confirmed))
             ),
-            Stage::Scan | Stage::Decode | Stage::Match | Stage::Frames => String::new(),
+            Stage::Scan | Stage::Decode | Stage::Match | Stage::Fit | Stage::Frames => {
+                String::new()
+            }
         }
     }
 
@@ -440,6 +512,10 @@ impl Progress for LiveProgress {
     }
 
     fn tick(&self, stage: Stage, done: u64, total: u64) {
+        if stage == Stage::Fit && !self.theme.fold {
+            // the stage lines tell the fits in MATCH's summary
+            return;
+        }
         if self.theme.fold {
             let hue = self.section_of(stage);
             if fold::current() != Some(hue) {
@@ -496,6 +572,7 @@ fn phase_of(stage: Stage) -> &'static str {
         Stage::Verify => "verify",
         Stage::Decode => "decode",
         Stage::Match => "match",
+        Stage::Fit => "fit",
         Stage::Frames => "frames",
     }
 }
@@ -512,14 +589,19 @@ const ETA_AFTER: f64 = 5.0;
 /// number does not flicker: to 5 s under a minute, to 30 s under ten, to
 /// the minute above. `None` before `ETA_AFTER`, or with under 3 s left.
 fn eta_text(stage: Stage, elapsed: Duration, done: u64, total: u64) -> Option<String> {
-    if !matches!(stage, Stage::Decode | Stage::Frames) || done == 0 || done >= total {
+    if !matches!(stage, Stage::Decode | Stage::Fit | Stage::Frames) || done == 0 || done >= total {
         return None;
     }
     let spent = elapsed.as_secs_f64();
     if spent < ETA_AFTER {
         return None;
     }
-    let left = spent * (total - done) as f64 / done as f64;
+    about_left(spent * (total - done) as f64 / done as f64)
+}
+
+/// `about 40 s left`, rounded so the number does not flicker; `None`
+/// under 3 s.
+fn about_left(left: f64) -> Option<String> {
     if left < 3.0 {
         return None;
     }
@@ -538,6 +620,47 @@ fn eta_text(stage: Stage, elapsed: Duration, done: u64, total: u64) -> Option<St
         let m = up(left, 60.0) / 60;
         format!("about {} h {:02} m left", m / 60, m % 60)
     })
+}
+
+/// The board under the survey's line: the root's folders that hold the
+/// most so far, the one the walk is in among them, in the order walked;
+/// the rest summed.
+fn board_of(sv: &crate::walk::Survey) -> fold::Board {
+    let mut pick: Vec<usize> = Vec::new();
+    if let Some(c) = sv.current {
+        pick.push(c);
+    }
+    let mut by_bytes: Vec<usize> = (0..sv.tops.len())
+        .filter(|&i| sv.tops[i].files > 0 && Some(i) != sv.current)
+        .collect();
+    by_bytes.sort_by_key(|&i| std::cmp::Reverse(sv.tops[i].bytes));
+    pick.extend(by_bytes.into_iter().take(fold::BOARD_TOPS - pick.len()));
+    pick.sort_unstable();
+    let shown_files: u64 = pick.iter().map(|&i| sv.tops[i].files).sum();
+    let all_files: u64 = sv.tops.iter().map(|t| t.files).sum();
+    // the root's folders are walked in order: those before the one in
+    // hand are read, those after it to come
+    let walked = match sv.current {
+        Some(c) => c as u64 + 1,
+        None => sv.tops.iter().filter(|t| t.done).count() as u64,
+    };
+    fold::Board {
+        trail: sv.trail.clone(),
+        rows: pick
+            .iter()
+            .map(|&i| fold::BoardRow {
+                name: sv.tops[i].name.clone(),
+                files: sv.tops[i].files,
+                bytes: sv.tops[i].bytes,
+                reading: Some(i) == sv.current,
+            })
+            .collect(),
+        largest: sv.tops.iter().map(|t| t.bytes).max().unwrap_or(0),
+        more_folders: walked.saturating_sub(pick.len() as u64),
+        more_files: all_files - shown_files,
+        to_read: sv.tops.len() as u64 - walked,
+        root_files: sv.root_files,
+    }
 }
 
 /// Cells before a stage line's bar (margin, label, space) and after it

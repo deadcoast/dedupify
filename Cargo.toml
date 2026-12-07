@@ -1,6 +1,6 @@
 [package]
 name = "dedupe"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Dedupelifier — duplicate finder with a designed terminal experience"
 license = "MIT"
@@ -19,7 +19,6 @@ path = "src/lib.rs"
 blake3 = { version = "1.8", features = ["rayon"] }
 rayon = "1.12"
 walkdir = "2.5"
-same-file = "1.0"
 trash = "5.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

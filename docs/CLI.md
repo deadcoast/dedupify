@@ -40,7 +40,7 @@ Flags:
 
 | long | short | effect |
 | --- | --- | --- |
-| `--help` | `-h` | **[SPEC]** proprietary help page; its first line carries the build on the right, `0.2.0 · 9720ec7` **[CLAUDE]** |
+| `--help` | `-h` | **[SPEC]** proprietary help page; its first line carries the name on the brand's plate, as the menu and every run do (Phase 20), and the build on the right, `0.2.0 · 9720ec7` **[CLAUDE]** |
 | `--version` | `-V` | **[CLAUDE, 0.2.0]** `dedupe 0.2.0 · 9720ec7`: the version and the commit the binary was built from (`build.rs`, `git rev-parse --short=7 HEAD`), `+` after it when `src`, `Cargo.toml`, `Cargo.lock` or `build.rs` differed from that commit; the version alone when built outside a clone. Anything else on the line is ignored. Capital `V`: `-v` is `--verbose` |
 | `--doctor` | `-dr` | **[SPEC]** troubleshooting suite. `-dr` is two characters; POSIX would read it as `-d -r`. `dedupe` has no `-d` or `-r`, and the token is rewritten to `doctor` before parsing, so the spec's alias works literally **[CLAUDE]** |
 | `--dry-run` | `-n` | **[SPEC]** flag; short form **[CLAUDE]**, the convention of `make -n`, `rsync -n`, `git clean -n` |
@@ -435,11 +435,21 @@ exceeds 260 characters, and the state of the journals (pending, and any
 file that could not be read). The write check creates and removes one
 probe file in the root.
 
-On a terminal, with no model installed, the doctor ends on an offer:
-`enter download the model, 93.6 MB, SHA-256 checked` — curl fetches it
-into a `.part` beside its place, its size and SHA-256 are compared with
-the published file's, and only then is it kept; anything else leaves
-nothing behind. Any other key leaves. No flag for it (Phase 16).
+On a terminal the page is drawn as a run is **[CLAUDE, Phase 20]**: the
+header on its plate, each check one line — its mark (`✔` in the done
+green, `▲` amber, `✖` red), its name in the label column, what it found
+dim — and what to do hooked under it (`└`), as a run's asides are; then
+the verdict, `everything in place   16 checks` (or `usable, with the
+notes above · 2 notes`, or `fix the marked lines before milk or purge`).
+Piped, it prints the PASS / WARN / FAIL table scripts read.
+
+On a terminal, with no model installed, the doctor ends on an offer,
+keycaps as every bar's: `[enter] download the model · 93.6 MB · SHA-256
+checked  [esc] leave` — curl fetches it into a `.part` beside its place,
+its size and SHA-256 are compared with the published file's, and only
+then is it kept; anything else leaves nothing behind. Any other key
+leaves. No flag for it (Phase 16). The download is a run's line: `model`,
+a track filling in the similar section's blue, the bytes.
 
 ---
 
@@ -454,7 +464,7 @@ whole: the pipeline and the path are all it asks.
 ```txt
  [dedupe] batch  D:\Pictures   recursive · all kinds
 
- ✔ files    2,378 · 720 MB                                                     4 ms
+ ✔ files    2,378 in 116 folders · 720 MB                                      4 ms
  ✔ copies   646 in 631 groups · 207 MB                                       161 ms
  ✔ similar  180 in 174 groups · 28.7 MB · resized 115 · near copy 42 · …       39 s
  ✔ video    1 in 1 group · 116 KB · scaled                                    4.8 s
@@ -538,7 +548,7 @@ cursor's group unfolded to the full output's lines for its files.
 ```TXT
  [dedupe] find  D:\photos   recursive · images
 
- ✔ files    33 files · 8.29 MB                                              0.0 s
+ ✔ files    33 in 4 folders · 8.29 MB                                       0.0 s
  ✔ copies   2 groups · 2 copies · 339 KB                                    0.0 s
  ✔ similar  10 groups · 11 similar · 2.69 MB · mirrored 2 · resized 2       0.4 s
 
@@ -556,8 +566,9 @@ cursor's group unfolded to the full output's lines for its files.
 dim, joined by `·`; the parts that say least drop first on a narrow line,
 the root keeping 16 cells. A blank line under it.
 
-**Sections.** In the order the passes run: `files` (the walk), `copies`
-(SIZE → SAMPLE → HASH, byte for byte), `similar` (DECODE → MATCH),
+**Sections.** In the order the passes run: `files` (the survey: reading
+the folder, below), `copies` (SIZE → SAMPLE → HASH, byte for byte),
+`similar` (DECODE → MATCH → FIT),
 `video` (FRAMES → MATCH), `verify` (purge, byte for byte against the
 keepers), then the action: `milk`, `purge` or `undo`. Each is one line,
 in one of two states.
@@ -577,16 +588,67 @@ second, so it moves while a stage is silent (a large file hashing):
   quickening smoothly to four times that at its end — the two
   augmentations that made a progress bar's wait read shorter (backward
   ripples and accelerating pulses, Harrison, Yeo and Hudson, CHI 2010)
-  **[CLAUDE, Phase 19]**; with no total yet (the walk) a comet of seven
-  cells, its tail fading into the groove `─`, runs along it;
-- the stage's word (`size`, `sample`, `hash`, `decode`, `match`,
-  `frames`, `verify`, `moving`, `binning`, `restoring`), the count rolling
+  **[CLAUDE, Phase 19]**; with no total, a comet of seven cells, its
+  tail fading into the groove `─`, runs along it;
+- the stage's word (`reading`, `size`, `sample`, `hash`, `decode`,
+  `match`, `fit`, `frames`, `verify`, `moving`, `binning`, `restoring`),
+  or, waiting on one thing with no count, only what it waits on
+  (`loading the deep model`, `looking for ffmpeg`), the count rolling
   toward its value (most of the way in a tenth of a second, so a burst
   reads as a roll and a stall as still), the total, then the time left
   (DECODE and FRAMES after 5 s, §3) or the file in hand (an action);
 - the time since the section opened, right-aligned: milliseconds under a
   second (`<1 ms`, `551 ms`), where tenths would read `0.0 s`, then
   `1.2 s`, `14 s`, `11 m 3 s`.
+
+*The survey* **[CLAUDE, Phase 20; the owner's direction of 2026-12-07:
+"the same progress functions… explicitly themed in a similar but
+different variant"]**. The first section reads the folder before any
+file is opened, and on a large folder or a slow disk that is where the
+time goes. It is drawn apart from the sections that work on what it
+finds:
+
+```txt
+ ◴ files    ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╸┄┄┄┄┄┄┄  reading 9,059 files · 47.6 MB · 416 folders · about 10 s left   12 s
+   ┆ Scans › 2020 › 07                                                         761 files a second
+   ┆ Camera Roll   ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍┄        2,690 files     13.9 MB  ✓
+   ┆ Phone Backup  ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍┄┄┄┄┄┄        2,397 files     12.5 MB  ✓
+   ┆ Pictures      ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍        2,659 files     14.1 MB  ✓
+   ┆ Scans         ╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍╍┄┄┄┄┄┄┄┄┄┄┄┄        1,373 files     7.13 MB  ◶
+   ┆ 1 folder to read
+```
+
+- its colour is a surveyor's aqua (`#3ED6D0`), the files section's;
+- its turn is a radar's sweep, `◴ ◷ ◶ ◵`, a quarter every 90 ms, where
+  the working sections' orbit is two dots;
+- its track is a surveyor's tape: heavy dashes `╍` over a light dashed
+  groove `┄`, filling with the share of the tree read, a beam sweeping
+  back and forth across it (1.6 s a pass) where the working sections run
+  ribs back through a solid rule;
+- the share read is Knuth's estimate for a tree searched depth first: a
+  folder's share split evenly among its subfolders, counted when one with
+  none is read; it only rises and ends at the whole. On a lopsided tree
+  (three small folders beside one with most of the files) it runs ahead,
+  so the time left is said only once the whole time it foresees has held
+  within a fifth over three seconds, after 5 s;
+- the words: `reading`, the files counted, their bytes, the folders read,
+  the time left; the time on the right;
+- under it, once it has run 0.6 s on a terminal with colour, Unicode, 20
+  rows and 60 columns (the film strip's), the board, every row on a dashed
+  rail `┆`: the folder in hand, from under the root down, and how many
+  files a second; the root's folders that hold the most so far — the one
+  in hand among them, its bar lit and its mark the sweep — each with a bar
+  by bytes, its files, its bytes and `✓` once read; then the rest, `and
+  296 more folders · 2,013 files · 12 in the folder itself · 3 folders to
+  read`. Figures end where the line's clock does. The board never shrinks
+  while the walk lasts.
+
+It folds like every section: `✔ files  63,900 in 5,376 folders · 185 MB`.
+Reading the folder is all it does: what each file is comes after, in
+`copies`, whose SAMPLE takes a file's identity (for hard links) from the
+same open that reads its sample — the separate pass that opened every
+file sharing a size first was the minute a large folder sat at `size 0 /
+N` on Windows (Phase 20, VERIFICATION).
 
 *The darkroom* **[CLAUDE, Phase 19]**. When the similar pass has 60 or
 more pictures to decode, on a terminal with colour, Unicode, 20 rows and
@@ -957,10 +1019,23 @@ goes back; at the pipelines esc or `q` quits.
 
 `again` (Phase 9) **[CLAUDE]**: `batch`, `find`, `milk` and `purge`
 record their root, scope and kind in `recent.json` beside the journals
-(never in the scanned folder); the line under the pipelines offers it,
+(never in the scanned folder); the line under the pipelines offers it in
+the menu's words (`D:\Pictures  batch`, `D:\Pictures  review · images`),
 and enter runs it at once — `batch` again after a batch, else `find`
 there with the workspace after. It is not offered when there is no
 record or its folder is gone.
+
+**The person ends the session** **[CLAUDE, Phase 20; the owner's
+direction of 2026-12-07: "the application should not close on its own"]**.
+A run from the menu ends on the closing bar under what it printed —
+`[enter] menu  [q] quit` — and enter is the menu again; q, esc or Ctrl-C
+quits. After a batch that moved something, its own bar is the closing
+bar: `[o] open _milked  [u] undo it all  [enter] menu  [q] quit`. Leaving
+the workspace (`q`) lands on the closing bar too. The same holds for a
+run with arguments in a console window the program opened itself
+(started from Explorer, or a folder dropped on `dedupe.exe`), which
+Windows closes the moment the program ends; enter there opens the menu.
+A run from a shell ends as a command does, the prompt under it.
 
 Scope and kind are not asked: `batch` and `review` take the whole tree
 and every kind. The typed forms keep them (`dedupe find D:\pics img`).

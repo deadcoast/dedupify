@@ -63,22 +63,23 @@ impl Recent {
     }
 
     /// `C:\Photos  .  img`, `C:\Photos  batch` — the line the menu shows.
+    /// The folder and what was run on it, in the menu's words (Phase 20:
+    /// a review read `  .`, the command line's token).
     pub fn label(&self) -> String {
-        let mut s = self.root.to_string_lossy().into_owned();
-        if self.batch {
-            s.push_str("  batch");
-        } else if self.recurse {
-            s.push_str("  .");
+        let mut words: Vec<String> = vec![if self.batch { "batch" } else { "review" }.into()];
+        if !self.batch && !self.recurse {
+            words.push("this folder only".into());
         }
-        if !self.kind.is_empty() {
-            s.push_str("  ");
-            s.push_str(&self.kind);
+        match self.kind.as_str() {
+            "" => {}
+            "img" => words.push("images".into()),
+            "vid" => words.push("videos".into()),
+            k => words.push(k.into()),
         }
         if let Some(m) = &self.min {
-            s.push_str("  min ");
-            s.push_str(m);
+            words.push(format!("{m} and up"));
         }
-        s
+        format!("{}  {}", self.root.to_string_lossy(), words.join(" · "))
     }
 }
 
@@ -142,7 +143,11 @@ mod tests {
             "{:?}",
             with_min.args()
         );
-        assert!(with_min.label().ends_with("min 100k"));
+        assert!(
+            with_min.label().ends_with("review · images · 100k and up"),
+            "{}",
+            with_min.label()
+        );
         record_in(app.path(), &r);
         assert_eq!(load_in(app.path()), Some(r.clone()));
         assert_eq!(

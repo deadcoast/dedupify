@@ -129,18 +129,27 @@ pub(crate) fn act_undo_which(inv: &Invocation, r: &Renderer, id: Option<&str>) -
     // the `undo` hint, which stays whole)
     let lead = format!("journal {}   ", j.id);
     let tail = format!("   {}", counted(j.entries.len() as u64, "entry", "entries"));
+    // the note's own margin and its last cell: at the full width the
+    // count fell to a line of its own (Phase 20)
     let room = r
         .theme
         .width
-        .saturating_sub(1 + width(&lead) + width(&tail))
+        .saturating_sub(2 + width(&lead) + width(&tail))
         .max(16);
-    r.note(
-        Role::Plate,
-        &format!(
-            "{lead}{}{tail}",
-            shorten_middle(&j.command, room, r.theme.glyphs.ellipsis)
-        ),
-    );
+    let command = shorten_middle(&j.command, room, r.theme.glyphs.ellipsis);
+    if r.folding() {
+        let t = &r.theme;
+        use crate::render::fold::{DIM, PLATE};
+        r.line(&format!(
+            " {} {}   {}{}",
+            t.paint_rgb_bold(PLATE, "journal"),
+            t.paint_rgb(PLATE, &j.id),
+            t.paint_rgb(DIM, &command),
+            t.paint_rgb(DIM, &tail)
+        ));
+    } else {
+        r.note(Role::Plate, &format!("{lead}{command}{tail}"));
+    }
     r.blank();
 
     let mut restored: u64 = 0;

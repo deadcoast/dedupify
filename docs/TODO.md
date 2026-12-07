@@ -1,30 +1,29 @@
-# TODO — Phase 19: what large folders show
+# TODO — Phase 20: the wait before the work, the session's end, the polish
 
 ```txt
 [IDENTIFIED + PLAN] -> [SHELVED] -> [TODO]
 ```
 
-Milestone: `PLAN.md` § Phase 19 · items: `SHELVED.md` § Phase 19 ·
-source: the owner's direction of 2026-11-14. Build order top to bottom.
-Previous milestone: Phase 18, delivered 2026-11-14 (`SHELVED.md` §
-Phase 18 `[done]`).
+Milestone: `PLAN.md` § Phase 20 · items: `SHELVED.md` § Phase 20 ·
+source: the owner's direction of 2026-12-07. Build order top to bottom.
+Previous milestone: Phase 19, delivered 2026-11-14 (`SHELVED.md` §
+Phase 19 `[done]`).
 
-- [x] **TECH-16** the signature's resampling on one plane, bit for bit
-- [x] **CORE-18** PDQ admits alone, acts with the fit; its index
-- [x] **NOTE-01** crops measured; `batch` says the deep tier finds them
-- [x] **OUT-12** the track's ribs
-- [x] **OUT-11** the darkroom
-- [x] **OUT-09** sixel's own palette
-- [x] **OUT-10** sharp pictures in the workspace, blocks on `b`
+- [x] **CORE-19** hard-link identity from the sample's open
+- [x] **TECH-17** nothing walks or asks the disk again after the scan
+- [x] **OUT-14** every wait a live line
+- [x] **OUT-13** the survey
+- [x] **QOL-14** the person ends the session
+- [x] **OUT-15** the polish
 
 Done when: every box ticked, the suite green on Linux and in the CI
-matrix on Windows, `VERIFICATION` § Phase 19 written, and `PLAN.md` marks
-Phase 19 delivered.
+matrix on Windows, `VERIFICATION` § Phase 20 written, and `PLAN.md` marks
+Phase 20 delivered.
 
 ---
 
 ## Next
 
-This list is complete and `SHELVED.md` § Phase 19 is `[done]`. No
+This list is complete and `SHELVED.md` § Phase 20 is `[done]`. No
 `[shelved]` section remains: the next milestone comes from a new
 IDENTIFIED pass.

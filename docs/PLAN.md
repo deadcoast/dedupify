@@ -476,6 +476,21 @@ ribs). The design is CLI.md §2a (pictures, `b`, graphics) and §3a (the
 track, the darkroom); the evidence RESEARCH § 2.2b. Items: SHELVED.md §
 Phase 19.
 
+## Phase 20 — the wait before the work, the session's end, the polish   ← delivered 2026-12-07 (owner's direction, 2026-12-07)
+
+The owner's direction after testing small, medium and large folders
+("live tested, confirmed operational"): the CLI's UI and visuals
+polished now that the operations work (OUT-15); the downtime after a
+folder is chosen, which felt like a hang (CORE-19: the hard-link pass that
+opened every file sharing a size before SAMPLE could say anything;
+OUT-14: the other quiet waits; TECH-17: the steps after the scan that
+walked or asked the disk again); the same progress functions for the
+reading of the folder, themed as a variant of its own so the two are told
+apart (OUT-13, the survey); and the application closing only when the
+person quits it (QOL-14). The design is CLI.md §3a (the survey, the
+waits), §4 (the session's end), §doctor; the evidence VERIFICATION §
+Phase 20. Items: SHELVED.md § Phase 20.
+
 ## Docs chain
 
 ```txt
